@@ -1,0 +1,33 @@
+package dev.jcodeforge.agent;
+
+import dev.jcodeforge.model.ModelRetry;
+import dev.jcodeforge.model.ToolCallBlock;
+import dev.jcodeforge.tools.ToolExecutionResult;
+
+public interface AgentEventListener {
+    default void onModelRequest(int turn, int messageCount) {
+    }
+
+    default void onAssistantTextDelta(String text) {
+    }
+
+    default void onAssistantTextComplete() {
+    }
+
+    default void onModelRetry(ModelRetry retry) {
+    }
+
+    default void onToolStart(ToolCallBlock call, String description) {
+    }
+
+    default void onToolFinish(ToolCallBlock call, ToolExecutionResult result) {
+    }
+
+    default void onStatus(String message) {
+    }
+
+    static AgentEventListener noop() {
+        return new AgentEventListener() {
+        };
+    }
+}

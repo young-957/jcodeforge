@@ -42,9 +42,9 @@
 - 目录中的可调用名称可能与历史配置别名不同，例如版本号分隔符可能由点号变为连字符；
   使用目录返回的 `name` 完成了最小 Anthropic Messages 请求。
 - 带 `stream: true` 的 Anthropic Messages 请求通过 Coding Plan 网关返回 SSE，
-  JCode 的增量读取、结束标记校验和终端展示完成了真实请求验证。
+  JCodeForge 的增量读取、结束标记校验和终端展示完成了真实请求验证。
 
-这个接口是网关模型目录，不等同于需要控制面登录的精确套餐权益清单。因此 JCode
+这个接口是网关模型目录，不等同于需要控制面登录的精确套餐权益清单。因此 JCodeForge
 把它用于候选模型发现和能力过滤，但不预先声称每个候选项都属于当前套餐；实际权限
 仍以网关调用结果为准。
 
@@ -52,7 +52,7 @@
 
 - [Yuyz0112/claude-code-reverse](https://github.com/Yuyz0112/claude-code-reverse)
 
-该项目主要通过运行时 API 交互观察 Agent 循环、上下文压缩、Todo 和子 Agent 行为。JCode 只采用可独立验证的行为模式，不复制其中记录的提示词文本。
+该项目主要通过运行时 API 交互观察 Agent 循环、上下文压缩、Todo 和子 Agent 行为。JCodeForge 只采用可独立验证的行为模式，不复制其中记录的提示词文本。
 
 ### 三级：社区架构分析
 
@@ -72,7 +72,7 @@
 
 ## 已采用的设计结论
 
-| 结论 | 证据 | JCode 实现 |
+| 结论 | 证据 | JCodeForge 实现 |
 |---|---|---|
 | Agent 核心是围绕 `tool_use` 的循环 | Anthropic 官方 Tool Use 文档；多个开源 Agent | `AgentSession` |
 | 模型决定调用何种工具，Harness 决定能否执行 | 官方 Tool Use 契约 | `ToolRegistry` + `PermissionPolicy` |

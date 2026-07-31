@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+JFORGE_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JFORGE_ENV_FILE="${JFORGE_PROJECT_DIR}/.env"
+JFORGE_JAR="${JFORGE_PROJECT_DIR}/target/jcodeforge-0.1.0-SNAPSHOT-all.jar"
+JFORGE_RUNTIME_DIR="${JFORGE_PROJECT_DIR}/.jcodeforge/runtime"
+
+cd "${JFORGE_PROJECT_DIR}"
+
+if [[ -f "${JFORGE_ENV_FILE}" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "${JFORGE_ENV_FILE}"
+    set +a
+fi
+
+export JFORGE_PROVIDER="${JFORGE_PROVIDER:-${JCODE_PROVIDER:-anthropic}}"
+export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://ark.cn-beijing.volces.com/api/coding}"
+export JFORGE_MODEL="${JFORGE_MODEL:-${JCODE_MODEL:-doubao-seed-2.1-turbo}}"
+
+is_information_command=false
+for argument in "$@"; do
+    case "${argument}" in
+        -h|--help|-V|--version)
+            is_information_command=true
+            ;;
+    esac
+done
+
+has_credential=false
+if [[ "${JFORGE_PROVIDER}" == "openai" ]]; then
+    if [[ -n "${JFORGE_API_KEY:-}" \
+        || -n "${JCODE_API_KEY:-}" \
+        || -n "${OPENAI_API_KEY:-}" \
+        || -n "${ARK_API_KEY:-}" ]]; then
+        has_credential=true
+    fi
+elif [[ -n "${JFORGE_API_KEY:-}" \
+    || -n "${JCODE_API_KEY:-}" \
+    || -n "${ANTHROPIC_AUTH_TOKEN:-}" \
+    || -n "${ANTHROPIC_API_KEY:-}" ]]; then
+    has_credential=true
+fi
+
+if [[ "${is_information_command}" == false && "${has_credential}" == false ]]; then
+    if [[ ! -t 0 ]]; then
+        echo "JCodeForge 首次启动需要 API Key，请在终端中直接运行 ./jforge。" >&2
+        exit 2
+    fi
+
+    echo "首次启动：请输入模型 API Key。"
+    printf "API Key（输入不会显示）: "
+    if ! IFS= read -r -s entered_api_key; then
+        echo >&2
+        echo "未能读取 API Key。" >&2
+        exit 2
+    fi
+    echo
+
+    if [[ -z "${entered_api_key}" ]]; then
+        echo "API Key 不能为空。" >&2
+        exit 2
+    fi
+
+    umask 077
+    if [[ "${JFORGE_PROVIDER}" == "openai" ]]; then
+        {
+            echo "# JCodeForge local configuration. Never commit this file."
+            printf 'JFORGE_PROVIDER=%q\n' "${JFORGE_PROVIDER}"
+            printf 'JFORGE_API_KEY=%q\n' "${entered_api_key}"
+            printf 'JFORGE_MODEL=%q\n' "${JFORGE_MODEL}"
+        } > "${JFORGE_ENV_FILE}"
+        export JFORGE_API_KEY="${entered_api_key}"
+    else
+        {
+            echo "# JCodeForge local configuration. Never commit this file."
+            printf 'JFORGE_PROVIDER=%q\n' "${JFORGE_PROVIDER}"
+            printf 'ANTHROPIC_BASE_URL=%q\n' "${ANTHROPIC_BASE_URL}"
+            printf 'ANTHROPIC_AUTH_TOKEN=%q\n' "${entered_api_key}"
+            printf 'JFORGE_MODEL=%q\n' "${JFORGE_MODEL}"
+        } > "${JFORGE_ENV_FILE}"
+        export ANTHROPIC_AUTH_TOKEN="${entered_api_key}"
+    fi
+    chmod 600 "${JFORGE_ENV_FILE}"
+    unset entered_api_key
+    echo "配置已安全保存到 ${JFORGE_ENV_FILE}"
+fi
+
+if ! command -v java >/dev/null 2>&1; then
+    echo "未找到 Java，请先安装 Java 17 或更高版本。" >&2
+    exit 2
+fi
+
+needs_build=false
+if [[ ! -f "${JFORGE_JAR}" ]]; then
+    needs_build=true
+elif [[ "${JFORGE_PROJECT_DIR}/pom.xml" -nt "${JFORGE_JAR}" ]]; then
+    needs_build=true
+elif [[ -n "$(find "${JFORGE_PROJECT_DIR}/src" -type f -newer "${JFORGE_JAR}" -print -quit)" ]]; then
+    needs_build=true
+fi
+
+if [[ "${needs_build}" == true ]]; then
+    if ! command -v mvn >/dev/null 2>&1; then
+        echo "项目需要构建，但未找到 Maven 3.9 或更高版本。" >&2
+        exit 2
+    fi
+    echo "[jforge] 正在构建最新版本..."
+    mvn -q -DskipTests package
+fi
+
+umask 077
+mkdir -p "${JFORGE_RUNTIME_DIR}"
+JFORGE_RUNTIME_JAR="$(mktemp "${JFORGE_RUNTIME_DIR}/jforge-run.XXXXXX")"
+
+cleanup_runtime() {
+    rm -f -- "${JFORGE_RUNTIME_JAR}"
+}
+trap cleanup_runtime EXIT
+
+runtime_copy_ready=false
+for copy_attempt in 1 2 3; do
+    cp "${JFORGE_JAR}" "${JFORGE_RUNTIME_JAR}"
+    if jar tf "${JFORGE_RUNTIME_JAR}" >/dev/null 2>&1; then
+        runtime_copy_ready=true
+        break
+    fi
+done
+
+if [[ "${runtime_copy_ready}" == false ]]; then
+    echo "无法创建完整的 JCodeForge 运行副本，请稍后重试。" >&2
+    exit 1
+fi
+
+java -jar "${JFORGE_RUNTIME_JAR}" "$@"
