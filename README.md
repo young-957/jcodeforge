@@ -22,7 +22,7 @@ JCodeForge 是一个用 Java 从零实现的终端 coding-agent。项目目标�
 
 ## 环境
 
-- Java 17+
+- Java 21+
 - Maven 3.9+
 - ripgrep（供 `grep` 工具使用）
 - 可用的模型 API 凭证
