@@ -8,6 +8,7 @@ import org.jline.reader.Reference;
 import org.jline.reader.UserInterruptException;
 import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.keymap.KeyMap;
+import org.jline.terminal.Attributes;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
 import org.jline.utils.AttributedString;
@@ -22,6 +23,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -134,6 +136,34 @@ public final class TerminalIO implements AutoCloseable {
         return readLine(prompt, false);
     }
 
+    /**
+     * Displays a small numbered menu. Capable terminals can select with the
+     * arrow keys and Enter; redirected/basic input falls back to a number.
+     * Returns {@code -1} when the user presses Ctrl-C/Ctrl-D or input ends.
+     */
+    public int select(String prompt, List<String> options, int defaultIndex) {
+        Objects.requireNonNull(prompt, "prompt");
+        List<String> choices = List.copyOf(Objects.requireNonNull(options, "options"));
+        if (choices.isEmpty()) {
+            throw new IllegalArgumentException("options must not be empty");
+        }
+        if (choices.size() > 9) {
+            throw new IllegalArgumentException("select supports at most 9 options");
+        }
+        if (defaultIndex < 0 || defaultIndex >= choices.size()) {
+            throw new IllegalArgumentException("defaultIndex is outside the options");
+        }
+
+        println(prompt);
+        for (int index = 0; index < choices.size(); index++) {
+            println("  " + (index + 1) + ". " + choices.get(index));
+        }
+        if (lineReader != null && supportsAnsi()) {
+            return selectWithArrowKeys(choices, defaultIndex);
+        }
+        return selectWithNumber(choices.size(), defaultIndex);
+    }
+
     private String readLine(String prompt, boolean addToHistory) {
         if (lineReader != null) {
             Object previousHistorySetting = null;
@@ -164,6 +194,85 @@ public final class TerminalIO implements AutoCloseable {
         } catch (IOException e) {
             throw new IllegalStateException("Failed to read terminal input", e);
         }
+    }
+
+    private int selectWithArrowKeys(List<String> options, int defaultIndex) {
+        int selected = defaultIndex;
+        Attributes previous = jlineTerminal.enterRawMode();
+        try {
+            renderSelection(options, selected, defaultIndex);
+            while (true) {
+                int character = jlineTerminal.reader().read();
+                if (character < 0 || character == 3 || character == 4) {
+                    output.println();
+                    output.flush();
+                    return -1;
+                }
+                if (character == '\r' || character == '\n') {
+                    output.println();
+                    output.flush();
+                    return selected;
+                }
+                if (character >= '1' && character < '1' + options.size()) {
+                    selected = character - '1';
+                    renderSelection(options, selected, defaultIndex);
+                    output.println();
+                    output.flush();
+                    return selected;
+                }
+                if (character != 27) {
+                    continue;
+                }
+
+                int prefix = jlineTerminal.reader().read(150);
+                if (prefix != '[' && prefix != 'O') {
+                    continue;
+                }
+                int direction = jlineTerminal.reader().read(150);
+                if (direction == 'A') {
+                    selected = Math.floorMod(selected - 1, options.size());
+                    renderSelection(options, selected, defaultIndex);
+                } else if (direction == 'B') {
+                    selected = (selected + 1) % options.size();
+                    renderSelection(options, selected, defaultIndex);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to read terminal selection", e);
+        } finally {
+            jlineTerminal.setAttributes(previous);
+        }
+    }
+
+    private int selectWithNumber(int optionCount, int defaultIndex) {
+        while (true) {
+            String answer = readLineWithoutHistory(
+                    "Select [1-" + optionCount + ", default " + (defaultIndex + 1) + "]: "
+            );
+            if (answer == null) {
+                return -1;
+            }
+            String normalized = answer.trim();
+            if (normalized.isEmpty()) {
+                return defaultIndex;
+            }
+            try {
+                int selected = Integer.parseInt(normalized) - 1;
+                if (selected >= 0 && selected < optionCount) {
+                    return selected;
+                }
+            } catch (NumberFormatException ignored) {
+                // Print one clear correction and ask again.
+            }
+            println("Please enter a number from 1 to " + optionCount + ".");
+        }
+    }
+
+    private void renderSelection(List<String> options, int selected, int defaultIndex) {
+        output.print("\r\033[2KSelect with ↑/↓ and Enter, or press 1-"
+                + options.size() + " [default " + (defaultIndex + 1) + "]: "
+                + (selected + 1) + ". " + options.get(selected));
+        output.flush();
     }
 
     public void print(String text) {

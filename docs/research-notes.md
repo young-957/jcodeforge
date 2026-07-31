@@ -80,6 +80,7 @@
 | 模型发现也应与 CLI 解耦 | 标准 `/models` 契约；方舟网关行为测试 | `ModelCatalog` + 5 分钟缓存 |
 | 会话记录应追加写且能独立重放 | 多个开源 Agent；通用事件日志设计 | `SessionJournal` + JSONL event store |
 | 推理块不能当作普通回答展示，工具回合中又必须保留 | Anthropic 内容块契约；方舟兼容接口行为测试 | `ThinkingBlock` / `RedactedThinkingBlock` |
+| 推理强度应是请求级、Provider 中立的设置 | Anthropic `output_config.effort`；OpenAI `reasoning_effort`；方舟 Coding 网关实测 | `ReasoningEffort` + `/reasoning` |
 | 流式工具调用必须先累积参数片段再解析完整 JSON | Anthropic 流式事件契约；OpenAI 官方流式辅助实现 | `ModelClient.stream` + 两个 provider accumulator |
 | 已展示部分输出后不应静默自动重放 | 通用流式交互一致性；故障注入测试 | `RetryingModelClient` + `/retry` |
 | Markdown 应先形成语法树，再映射到具体展示介质 | CommonMark 规范；commonmark-java 与 JLine 官方 API | `StreamingMarkdownRenderer` + `TerminalMarkdownRenderer` |

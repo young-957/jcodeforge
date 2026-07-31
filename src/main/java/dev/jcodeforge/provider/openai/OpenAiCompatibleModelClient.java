@@ -15,9 +15,11 @@ import dev.jcodeforge.model.ModelRequest;
 import dev.jcodeforge.model.ModelResponse;
 import dev.jcodeforge.model.ModelStreamListener;
 import dev.jcodeforge.model.ModelTransportException;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.Role;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
+import dev.jcodeforge.model.ThinkingBlock;
 import dev.jcodeforge.model.TokenUsage;
 import dev.jcodeforge.model.ToolCallBlock;
 import dev.jcodeforge.model.ToolResultBlock;
@@ -202,6 +204,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
         ObjectNode root = objectMapper.createObjectNode();
         root.put("model", request.model());
         root.put("max_tokens", request.maxTokens());
+        if (request.reasoningEffort() != ReasoningEffort.AUTO) {
+            root.put("reasoning_effort", request.reasoningEffort().apiValue());
+        }
         ArrayNode messages = root.putArray("messages");
         messages.addObject()
                 .put("role", "system")
@@ -251,6 +256,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
 
         ObjectNode assistant = messages.addObject();
         assistant.put("role", "assistant");
+        String thinking = joinedThinking(message);
+        if (!thinking.isEmpty()) {
+            assistant.put("reasoning_content", thinking);
+        }
         String text = joinedText(message);
         if (text.isEmpty()) {
             assistant.putNull("content");
@@ -273,7 +282,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
                 } catch (JsonProcessingException e) {
                     throw new ModelException("Failed to serialize tool arguments", e);
                 }
-            } else if (!(block instanceof TextBlock)) {
+            } else if (!(block instanceof TextBlock) && !(block instanceof ThinkingBlock)) {
                 throw new IllegalArgumentException(
                         "Unsupported assistant content block: " + block.getClass().getSimpleName()
                 );
@@ -291,6 +300,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
             JsonNode choice = choices.get(0);
             JsonNode message = choice.path("message");
             List<ContentBlock> blocks = new ArrayList<>();
+            String thinking = reasoningText(message);
+            if (!thinking.isEmpty()) {
+                blocks.add(new ThinkingBlock(thinking, ""));
+            }
             JsonNode content = message.get("content");
             if (content != null && content.isTextual() && !content.asText().isEmpty()) {
                 blocks.add(new TextBlock(content.asText()));
@@ -373,6 +386,22 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
                 .reduce("", (left, right) -> left + right);
     }
 
+    private static String joinedThinking(ChatMessage message) {
+        return message.content().stream()
+                .filter(ThinkingBlock.class::isInstance)
+                .map(ThinkingBlock.class::cast)
+                .map(ThinkingBlock::thinking)
+                .reduce("", (left, right) -> left + right);
+    }
+
+    private static String reasoningText(JsonNode messageOrDelta) {
+        JsonNode reasoning = messageOrDelta.get("reasoning_content");
+        if (reasoning == null || !reasoning.isTextual()) {
+            reasoning = messageOrDelta.get("reasoning");
+        }
+        return reasoning != null && reasoning.isTextual() ? reasoning.asText() : "";
+    }
+
     private static StopReason mapFinishReason(String finishReason) {
         if (finishReason == null) {
             return StopReason.UNKNOWN;
@@ -398,6 +427,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
         private final ObjectMapper objectMapper;
         private final ModelStreamListener listener;
         private final String credential;
+        private final StringBuilder thinking = new StringBuilder();
         private final StringBuilder text = new StringBuilder();
         private final Map<Integer, StreamToolCall> toolCalls = new TreeMap<>();
         private StopReason stopReason = StopReason.UNKNOWN;
@@ -439,6 +469,11 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
             }
             JsonNode choice = choices.get(0);
             JsonNode delta = choice.path("delta");
+            String reasoning = reasoningText(delta);
+            if (!reasoning.isEmpty()) {
+                thinking.append(reasoning);
+                listener.onThinkingDelta(reasoning);
+            }
             JsonNode content = delta.get("content");
             if (content != null && content.isTextual() && !content.asText().isEmpty()) {
                 text.append(content.asText());
@@ -481,6 +516,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
             }
 
             List<ContentBlock> blocks = new ArrayList<>();
+            if (!thinking.isEmpty()) {
+                blocks.add(new ThinkingBlock(thinking.toString(), ""));
+            }
             if (!text.isEmpty()) {
                 blocks.add(new TextBlock(text.toString()));
             }

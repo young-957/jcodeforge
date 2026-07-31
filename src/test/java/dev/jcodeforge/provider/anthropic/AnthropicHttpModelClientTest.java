@@ -7,6 +7,7 @@ import dev.jcodeforge.model.ModelRequest;
 import dev.jcodeforge.model.ModelStreamListener;
 import dev.jcodeforge.model.ModelTransportException;
 import dev.jcodeforge.model.RedactedThinkingBlock;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
 import dev.jcodeforge.model.ThinkingBlock;
@@ -70,6 +71,23 @@ class AnthropicHttpModelClientTest {
         );
         assertFalse(json.path("messages").get(2).path("content").get(0).has("is_error"));
         assertEquals("read_file", json.path("tools").get(0).path("name").asText());
+    }
+
+    @Test
+    void serializesReasoningEffortAsAnthropicOutputConfig() {
+        ModelRequest request = new ModelRequest(
+                "test-model",
+                1_000,
+                "system",
+                List.of(ChatMessage.userText("think")),
+                List.of(),
+                ReasoningEffort.MEDIUM
+        );
+
+        var json = client.toRequestJson(request);
+
+        assertEquals("medium", json.path("output_config").path("effort").asText());
+        assertFalse(client.toRequestJson(simpleRequest()).has("output_config"));
     }
 
     @Test
@@ -333,8 +351,14 @@ class AnthropicHttpModelClientTest {
         try {
             AnthropicHttpModelClient localClient = localClient(server);
             List<String> deltas = new ArrayList<>();
+            List<String> thinkingDeltas = new ArrayList<>();
 
             var response = localClient.stream(simpleRequest(), new ModelStreamListener() {
+                @Override
+                public void onThinkingDelta(String thinking) {
+                    thinkingDeltas.add(thinking);
+                }
+
                 @Override
                 public void onTextDelta(String text) {
                     deltas.add(text);
@@ -342,6 +366,7 @@ class AnthropicHttpModelClientTest {
             });
 
             assertEquals(List.of("正在", "检查"), deltas);
+            assertEquals(List.of("inspect"), thinkingDeltas);
             assertEquals("正在检查", response.text());
             assertEquals(StopReason.TOOL_USE, response.stopReason());
             assertEquals(5, response.usage().inputTokens());

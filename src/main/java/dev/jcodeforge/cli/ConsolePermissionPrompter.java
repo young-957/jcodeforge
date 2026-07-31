@@ -2,9 +2,10 @@ package dev.jcodeforge.cli;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.jcodeforge.permission.PermissionPrompter;
+import dev.jcodeforge.permission.PermissionResponse;
 import dev.jcodeforge.tools.Tool;
 
-import java.util.Locale;
+import java.util.List;
 import java.util.Objects;
 
 public final class ConsolePermissionPrompter implements PermissionPrompter {
@@ -15,16 +16,24 @@ public final class ConsolePermissionPrompter implements PermissionPrompter {
     }
 
     @Override
-    public boolean approve(Tool tool, JsonNode input) {
+    public PermissionResponse request(Tool tool, JsonNode input) {
         terminal.println("");
         terminal.println("Permission required [" + tool.risk() + "]");
         terminal.println("  " + abbreviate(tool.describeAction(input), 800));
-        String answer = terminal.readLineWithoutHistory("Allow once? [y/N] ");
-        if (answer == null) {
-            return false;
-        }
-        String normalized = answer.trim().toLowerCase(Locale.ROOT);
-        return normalized.equals("y") || normalized.equals("yes");
+        int selected = terminal.select(
+                "Choose how JCodeForge should handle this request:",
+                List.of(
+                        "Allow once",
+                        "Always allow " + tool.spec().name() + " until JCodeForge exits",
+                        "Deny once — the agent may try another approach"
+                ),
+                2
+        );
+        return switch (selected) {
+            case 0 -> PermissionResponse.ALLOW_ONCE;
+            case 1 -> PermissionResponse.ALLOW_FOR_SESSION;
+            default -> PermissionResponse.DENY_ONCE;
+        };
     }
 
     private static String abbreviate(String value, int maximum) {

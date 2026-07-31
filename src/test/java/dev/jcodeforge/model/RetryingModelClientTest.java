@@ -116,6 +116,39 @@ class RetryingModelClientTest {
     }
 
     @Test
+    void doesNotAutomaticallyRetryAfterThinkingWasEmitted() {
+        AtomicInteger attempts = new AtomicInteger();
+        ModelClient delegate = new ModelClient() {
+            @Override
+            public ModelResponse complete(ModelRequest request) {
+                throw new AssertionError("unexpected non-streaming call");
+            }
+
+            @Override
+            public ModelResponse stream(ModelRequest request, ModelStreamListener listener) {
+                attempts.incrementAndGet();
+                listener.onThinkingDelta("partial thought");
+                throw new ModelTransportException("stream EOF", true, Duration.ZERO);
+            }
+        };
+        RetryingModelClient client = clientWithoutWaiting(delegate);
+        StringBuilder visible = new StringBuilder();
+
+        assertThrows(
+                ModelTransportException.class,
+                () -> client.stream(simpleRequest(), new ModelStreamListener() {
+                    @Override
+                    public void onThinkingDelta(String thinking) {
+                        visible.append(thinking);
+                    }
+                })
+        );
+
+        assertEquals(1, attempts.get());
+        assertEquals("partial thought", visible.toString());
+    }
+
+    @Test
     void stopsAfterTheConfiguredRetryLimit() {
         AtomicInteger attempts = new AtomicInteger();
         ModelClient delegate = request -> {

@@ -8,6 +8,7 @@ JCodeForge 是一个用 Java 从零实现的终端 coding-agent。项目目标�
 - 与模型厂商解耦的消息和模型接口
 - 自动模型目录、能力过滤、缓存与交互式模型切换
 - Anthropic 与 OpenAI-compatible 的文本、thinking 和工具调用流式响应
+- thinking 摘要的可切换展示，以及 `auto/low/medium/high` 推理强度
 - CommonMark/GFM 回答解析与终端 ANSI 渲染，非交互输出自动回退为干净文本
 - 瞬时网络错误自动重试，以及不会重复追加输入的 `/retry`
 - 追加式 JSONL 会话记录与崩溃安全恢复
@@ -90,6 +91,8 @@ java -jar target/jcodeforge-0.1.0-SNAPSHOT-all.jar --help
 export ANTHROPIC_BASE_URL="https://ark.cn-beijing.volces.com/api/coding"
 export ANTHROPIC_AUTH_TOKEN="your-coding-plan-api-key"
 export JFORGE_MODEL="doubao-seed-2.1-turbo"
+export JFORGE_REASONING_EFFORT="auto"
+export JFORGE_SHOW_THINKING="false"
 
 java -jar target/jcodeforge-0.1.0-SNAPSHOT-all.jar
 ```
@@ -139,6 +142,9 @@ export JFORGE_MODEL="doubao-seed-2.1-turbo"
 - `/clear`：清空当前会话上下文
 - `/model`：自动拉取可用模型，并通过编号选择
 - `/model <model-id>`：直接切换当前会话使用的模型
+- `/reasoning`：通过菜单选择 `auto`、`low`、`medium` 或 `high`
+- `/reasoning <level>`：直接修改下一次请求的推理强度
+- `/thinking on|off`：显示或隐藏 Provider 返回的 thinking 摘要
 - `/retry`：重试失败或中断的上一轮，不重复写入用户消息
 - `/session`：显示当前会话 ID、记录文件和消息数
 - `/exit`：退出；`/quit` 是别名
@@ -149,8 +155,17 @@ export JFORGE_MODEL="doubao-seed-2.1-turbo"
 JCodeForge 会自动退回普通行输入，便于脚本调用。
 
 模型回答默认通过 SSE 边生成边显示。Anthropic 的文本、thinking 签名和分段工具
-JSON，以及 OpenAI-compatible 的文本和 function tool call 增量，都会先在协议
-适配器内组装成同一套内容块，再交给 Agent 循环。
+JSON，以及 OpenAI-compatible 的文本、`reasoning_content` 和 function tool call
+增量，都会先在协议适配器内组装成同一套内容块，再交给 Agent 循环。thinking 默认
+隐藏；`/thinking on` 只改变显示，不删除历史中的 thinking 块。Provider 可能只返回
+thinking 摘要，也可能在简单任务或不支持该能力的模型上完全不返回。
+
+`/reasoning` 是请求级运行时设置：`auto` 不发送强度字段，保留当前模型默认行为；
+`low`、`medium`、`high` 会分别映射为 Anthropic 的 `output_config.effort` 和
+OpenAI-compatible 的 `reasoning_effort`。并非每个模型都支持每个档位，若 Provider
+返回参数错误，可切回 `auto`。命令修改只在当前 JCodeForge 进程内有效；也可以用
+`JFORGE_REASONING_EFFORT`、`JFORGE_SHOW_THINKING` 或启动参数
+`--reasoning-effort`、`--show-thinking` 设置默认值。
 
 回答中的 Markdown 不会作为 `#`、`**`、反引号和表格分隔线等源码直接打印。
 JCodeForge 使用 CommonMark 加 GFM 表格/删除线扩展解析完整语法块，再由 JLine 转为
@@ -161,7 +176,7 @@ JCodeForge 使用 CommonMark 加 GFM 表格/删除线扩展解析完整语法块
 
 EOF、连接重置、超时以及 HTTP 408、429、部分 5xx 等瞬时错误默认最多自动重试
 两次，并采用带抖动的指数退避；401、403 和请求参数错误不会重试。若流已经显示了
-部分文本，JCodeForge 不会自动重放，以免终端出现重复内容。失败回合会保持为待处理状态，
+部分文本或 thinking，JCodeForge 不会自动重放，以免终端出现重复内容。失败回合会保持为待处理状态，
 输入 `/retry` 可以继续该回合，或用 `/clear` 丢弃它。
 
 例如：
@@ -211,6 +226,10 @@ Anthropic 与 OpenAI-compatible 之间的切换仍需重新启动并指定 `--pr
 | `default` | 自动允许 | 每次询问 | 每次询问 |
 | `accept_edits` | 自动允许 | 自动允许 | 每次询问 |
 | `bypass` | 自动允许 | 自动允许 | 自动允许 |
+
+交互式权限提示使用编号菜单：支持方向键和 Enter，也可以直接按 `1`—`3`。
+“仅拒绝这次”只拒绝当前工具调用，模型仍可尝试其他方法。还可以只在当前进程内始终
+允许某一种工具，该授权不会写入配置或会话文件。
 
 `bypass` 只适合完全可信、可恢复的隔离环境。
 

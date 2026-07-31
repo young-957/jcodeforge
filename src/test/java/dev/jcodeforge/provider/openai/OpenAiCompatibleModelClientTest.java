@@ -6,8 +6,10 @@ import com.sun.net.httpserver.HttpServer;
 import dev.jcodeforge.model.ChatMessage;
 import dev.jcodeforge.model.ModelRequest;
 import dev.jcodeforge.model.ModelStreamListener;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
+import dev.jcodeforge.model.ThinkingBlock;
 import dev.jcodeforge.model.ToolCallBlock;
 import dev.jcodeforge.model.ToolResultBlock;
 import dev.jcodeforge.model.ToolSpec;
@@ -76,6 +78,59 @@ class OpenAiCompatibleModelClientTest {
         assertEquals(
                 "read_file",
                 json.path("tools").get(0).path("function").path("name").asText()
+        );
+    }
+
+    @Test
+    void serializesReasoningEffortAndThinkingHistory() {
+        ModelRequest request = new ModelRequest(
+                "test-model",
+                1_000,
+                "system",
+                List.of(ChatMessage.assistant(List.of(
+                        new ThinkingBlock("inspect carefully", ""),
+                        new TextBlock("done")
+                ))),
+                List.of(),
+                ReasoningEffort.HIGH
+        );
+
+        var json = client.toRequestJson(request);
+
+        assertEquals("high", json.path("reasoning_effort").asText());
+        assertEquals(
+                "inspect carefully",
+                json.path("messages").get(1).path("reasoning_content").asText()
+        );
+        assertEquals("done", json.path("messages").get(1).path("content").asText());
+        assertEquals(false, client.toRequestJson(simpleRequest()).has("reasoning_effort"));
+    }
+
+    @Test
+    void parsesOpenAiCompatibleReasoningContent() {
+        String response = """
+                {
+                  "choices": [{
+                    "message": {
+                      "role": "assistant",
+                      "reasoning_content": "inspect first",
+                      "content": "finished"
+                    },
+                    "finish_reason": "stop"
+                  }],
+                  "usage": {}
+                }
+                """;
+
+        var parsed = client.parseResponse(response);
+
+        assertEquals(
+                "inspect first",
+                assertInstanceOf(ThinkingBlock.class, parsed.content().get(0)).thinking()
+        );
+        assertEquals(
+                "finished",
+                assertInstanceOf(TextBlock.class, parsed.content().get(1)).text()
         );
     }
 
@@ -156,6 +211,10 @@ class OpenAiCompatibleModelClientTest {
             ));
             accept.set(exchange.getRequestHeaders().getFirst("Accept"));
             byte[] response = """
+                    data: {"choices":[{"delta":{"reasoning_content":"Inspect "},"finish_reason":null}]}
+
+                    data: {"choices":[{"delta":{"reasoning_content":"first. "},"finish_reason":null}]}
+
                     data: {"choices":[{"delta":{"content":"Checking "},"finish_reason":null}]}
 
                     data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"read_","arguments":"{\\"path\\":"}}]},"finish_reason":null}]}
@@ -189,8 +248,14 @@ class OpenAiCompatibleModelClientTest {
                     )
             );
             List<String> deltas = new ArrayList<>();
+            List<String> thinkingDeltas = new ArrayList<>();
 
             var response = localClient.stream(simpleRequest(), new ModelStreamListener() {
+                @Override
+                public void onThinkingDelta(String thinking) {
+                    thinkingDeltas.add(thinking);
+                }
+
                 @Override
                 public void onTextDelta(String text) {
                     deltas.add(text);
@@ -198,13 +263,14 @@ class OpenAiCompatibleModelClientTest {
             });
 
             assertEquals(List.of("Checking "), deltas);
+            assertEquals(List.of("Inspect ", "first. "), thinkingDeltas);
             assertEquals("Checking ", response.text());
             assertEquals(StopReason.TOOL_USE, response.stopReason());
             assertEquals(20, response.usage().inputTokens());
             assertEquals(8, response.usage().outputTokens());
             ToolCallBlock call = assertInstanceOf(
                     ToolCallBlock.class,
-                    response.content().get(1)
+                    response.content().get(2)
             );
             assertEquals("read_file", call.name());
             assertEquals("README.md", call.input().path("path").asText());

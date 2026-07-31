@@ -5,10 +5,9 @@ import dev.jcodeforge.tools.Tool;
 
 @FunctionalInterface
 public interface PermissionPrompter {
-    boolean approve(Tool tool, JsonNode input);
+    PermissionResponse request(Tool tool, JsonNode input);
 
     static PermissionPrompter denyAll() {
-        return (tool, input) -> false;
+        return (tool, input) -> PermissionResponse.DENY_ONCE;
     }
 }
-
