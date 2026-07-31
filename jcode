@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+JCODE_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JCODE_ENV_FILE="${JCODE_PROJECT_DIR}/.env"
+JCODE_JAR="${JCODE_PROJECT_DIR}/target/jcode-0.1.0-SNAPSHOT-all.jar"
+JCODE_RUNTIME_DIR="${JCODE_PROJECT_DIR}/.jcode/runtime"
+
+cd "${JCODE_PROJECT_DIR}"
+
+if [[ -f "${JCODE_ENV_FILE}" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "${JCODE_ENV_FILE}"
+    set +a
+fi
+
+export JCODE_PROVIDER="${JCODE_PROVIDER:-anthropic}"
+export ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-https://ark.cn-beijing.volces.com/api/coding}"
+export JCODE_MODEL="${JCODE_MODEL:-doubao-seed-2.1-turbo}"
+
+is_information_command=false
+for argument in "$@"; do
+    case "${argument}" in
+        -h|--help|-V|--version)
+            is_information_command=true
+            ;;
+    esac
+done
+
+has_credential=false
+if [[ "${JCODE_PROVIDER}" == "openai" ]]; then
+    if [[ -n "${JCODE_API_KEY:-}" \
+        || -n "${OPENAI_API_KEY:-}" \
+        || -n "${ARK_API_KEY:-}" ]]; then
+        has_credential=true
+    fi
+elif [[ -n "${JCODE_API_KEY:-}" \
+    || -n "${ANTHROPIC_AUTH_TOKEN:-}" \
+    || -n "${ANTHROPIC_API_KEY:-}" ]]; then
+    has_credential=true
+fi
+
+if [[ "${is_information_command}" == false && "${has_credential}" == false ]]; then
+    if [[ ! -t 0 ]]; then
+        echo "JCode 首次启动需要 API Key，请在终端中直接运行 ./jcode。" >&2
+        exit 2
+    fi
+
+    echo "首次启动：请输入模型 API Key。"
+    printf "API Key（输入不会显示）: "
+    if ! IFS= read -r -s entered_api_key; then
+        echo >&2
+        echo "未能读取 API Key。" >&2
+        exit 2
+    fi
+    echo
+
+    if [[ -z "${entered_api_key}" ]]; then
+        echo "API Key 不能为空。" >&2
+        exit 2
+    fi
+
+    umask 077
+    if [[ "${JCODE_PROVIDER}" == "openai" ]]; then
+        {
+            echo "# JCode local configuration. Never commit this file."
+            printf 'JCODE_PROVIDER=%q\n' "${JCODE_PROVIDER}"
+            printf 'JCODE_API_KEY=%q\n' "${entered_api_key}"
+            printf 'JCODE_MODEL=%q\n' "${JCODE_MODEL}"
+        } > "${JCODE_ENV_FILE}"
+        export JCODE_API_KEY="${entered_api_key}"
+    else
+        {
+            echo "# JCode local configuration. Never commit this file."
+            printf 'JCODE_PROVIDER=%q\n' "${JCODE_PROVIDER}"
+            printf 'ANTHROPIC_BASE_URL=%q\n' "${ANTHROPIC_BASE_URL}"
+            printf 'ANTHROPIC_AUTH_TOKEN=%q\n' "${entered_api_key}"
+            printf 'JCODE_MODEL=%q\n' "${JCODE_MODEL}"
+        } > "${JCODE_ENV_FILE}"
+        export ANTHROPIC_AUTH_TOKEN="${entered_api_key}"
+    fi
+    chmod 600 "${JCODE_ENV_FILE}"
+    unset entered_api_key
+    echo "配置已安全保存到 ${JCODE_ENV_FILE}"
+fi
+
+if ! command -v java >/dev/null 2>&1; then
+    echo "未找到 Java，请先安装 Java 17 或更高版本。" >&2
+    exit 2
+fi
+
+needs_build=false
+if [[ ! -f "${JCODE_JAR}" ]]; then
+    needs_build=true
+elif [[ "${JCODE_PROJECT_DIR}/pom.xml" -nt "${JCODE_JAR}" ]]; then
+    needs_build=true
+elif [[ -n "$(find "${JCODE_PROJECT_DIR}/src" -type f -newer "${JCODE_JAR}" -print -quit)" ]]; then
+    needs_build=true
+fi
+
+if [[ "${needs_build}" == true ]]; then
+    if ! command -v mvn >/dev/null 2>&1; then
+        echo "项目需要构建，但未找到 Maven 3.9 或更高版本。" >&2
+        exit 2
+    fi
+    echo "[jcode] 正在构建最新版本..."
+    mvn -q -DskipTests package
+fi
+
+umask 077
+mkdir -p "${JCODE_RUNTIME_DIR}"
+JCODE_RUNTIME_JAR="$(mktemp "${JCODE_RUNTIME_DIR}/jcode-run.XXXXXX")"
+
+cleanup_runtime() {
+    rm -f -- "${JCODE_RUNTIME_JAR}"
+}
+trap cleanup_runtime EXIT
+
+runtime_copy_ready=false
+for copy_attempt in 1 2 3; do
+    cp "${JCODE_JAR}" "${JCODE_RUNTIME_JAR}"
+    if jar tf "${JCODE_RUNTIME_JAR}" >/dev/null 2>&1; then
+        runtime_copy_ready=true
+        break
+    fi
+done
+
+if [[ "${runtime_copy_ready}" == false ]]; then
+    echo "无法创建完整的 JCode 运行副本，请稍后重试。" >&2
+    exit 1
+fi
+
+java -jar "${JCODE_RUNTIME_JAR}" "$@"
