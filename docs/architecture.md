@@ -1,4 +1,4 @@
-# JCode 架构
+# JCodeForge 架构
 
 ## 核心判断
 
@@ -105,9 +105,13 @@ Jackson、文件格式或具体存储位置。
 ### `cli`
 
 交互终端在 CLI 边界使用 JLine，支持按 Unicode 码点移动光标、Home/End/Delete
-和上下翻阅历史；历史文件位于工作区的 `.jcode/history`。权限确认、模型菜单等
+和上下翻阅历史；历史文件位于工作区的 `.jcodeforge/history`。权限确认、模型菜单等
 辅助输入不写入历史。标准输入不是终端或终端能力不可用时，`TerminalIO` 自动回退
 到普通 UTF-8 行输入，因此管道和一次性模式不依赖终端控制序列。
+
+JCodeForge 新工作区使用 `.jcodeforge` 保存历史、会话和运行副本。状态目录选择在
+`JsonlSessionStore` 集中完成：若升级工作区尚无新目录的持久化数据，但旧 `.jcode`
+中已有历史或会话，则继续使用旧目录，避免重命名时移动被运行中进程锁定的日志。
 
 模型文本的展示也是 CLI 边界职责。`StreamingMarkdownRenderer` 只在空行等完整
 块边界刷新增量，代码围栏内的空行不会触发刷新；响应结束时再冲刷剩余内容。
@@ -130,7 +134,7 @@ JLine `AttributedString`，不会把模型文本转换为 HTML。真实终端按
 
 ### `session`
 
-会话采用 `.jcode/sessions/<id>.jsonl` 追加事件流。`session_started` 记录版本、
+会话采用 `.jcodeforge/sessions/<id>.jsonl` 追加事件流。`session_started` 记录版本、
 工作区、provider 和初始模型，后续只追加 `message`、`model_changed` 与 `cleared`
 事件。所有内容块都有显式编解码，不启用不安全的通用多态反序列化。
 
