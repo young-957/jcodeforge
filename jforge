@@ -89,7 +89,7 @@ if [[ "${is_information_command}" == false && "${has_credential}" == false ]]; t
 fi
 
 if ! command -v java >/dev/null 2>&1; then
-    echo "未找到 Java，请先安装 Java 17 或更高版本。" >&2
+    echo "未找到 Java，请先安装 Java 21 或更高版本。" >&2
     exit 2
 fi
 
