@@ -16,6 +16,7 @@ import dev.jcodeforge.model.ModelResponse;
 import dev.jcodeforge.model.ModelStreamListener;
 import dev.jcodeforge.model.ModelTransportException;
 import dev.jcodeforge.model.RedactedThinkingBlock;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
 import dev.jcodeforge.model.ThinkingBlock;
@@ -210,6 +211,10 @@ public final class AnthropicHttpModelClient implements ModelClient, ModelCatalog
         root.put("model", request.model());
         root.put("max_tokens", request.maxTokens());
         root.put("system", request.systemPrompt());
+        if (request.reasoningEffort() != ReasoningEffort.AUTO) {
+            root.putObject("output_config")
+                    .put("effort", request.reasoningEffort().apiValue());
+        }
 
         ArrayNode messages = root.putArray("messages");
         for (ChatMessage message : request.messages()) {
@@ -513,8 +518,12 @@ public final class AnthropicHttpModelClient implements ModelClient, ModelCatalog
                     }
                 }
                 case "thinking" -> {
-                    result.thinking.append(block.path("thinking").asText(""));
+                    String initialThinking = block.path("thinking").asText("");
+                    result.thinking.append(initialThinking);
                     result.signature.append(block.path("signature").asText(""));
+                    if (!initialThinking.isEmpty()) {
+                        listener.onThinkingDelta(initialThinking);
+                    }
                 }
                 default -> {
                     // Remaining known types carry all state in their start event or deltas.
@@ -532,8 +541,13 @@ public final class AnthropicHttpModelClient implements ModelClient, ModelCatalog
                         listener.onTextDelta(value);
                     }
                 }
-                case "thinking_delta" ->
-                        thinking.append(delta.path("thinking").asText(""));
+                case "thinking_delta" -> {
+                    String value = delta.path("thinking").asText("");
+                    thinking.append(value);
+                    if (!value.isEmpty()) {
+                        listener.onThinkingDelta(value);
+                    }
+                }
                 case "signature_delta" ->
                         signature.append(delta.path("signature").asText(""));
                 case "input_json_delta" ->

@@ -19,6 +19,7 @@ import java.io.StringReader;
 import java.io.StringWriter;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,6 +79,24 @@ class TerminalIOTest {
             );
             assertEquals("", harness.io().readLine("jforge> "));
         }
+    }
+
+    @Test
+    void selectsMenuOptionsWithArrowKeysOrANumber() throws IOException {
+        try (TerminalHarness harness = terminal("\u001B[B\r")) {
+            assertEquals(
+                    3,
+                    harness.io().select("Choose:", List.of("one", "two", "three", "four"), 2)
+            );
+        }
+
+        StringWriter output = new StringWriter();
+        TerminalIO basic = new TerminalIO(
+                new BufferedReader(new StringReader("invalid\n2\n")),
+                new PrintWriter(output, true)
+        );
+        assertEquals(1, basic.select("Choose:", List.of("one", "two"), 0));
+        assertTrue(output.toString().contains("Please enter a number from 1 to 2."));
     }
 
     @Test

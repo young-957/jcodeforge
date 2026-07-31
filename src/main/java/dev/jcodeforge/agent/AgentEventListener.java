@@ -8,6 +8,9 @@ public interface AgentEventListener {
     default void onModelRequest(int turn, int messageCount) {
     }
 
+    default void onAssistantThinkingDelta(String thinking) {
+    }
+
     default void onAssistantTextDelta(String text) {
     }
 

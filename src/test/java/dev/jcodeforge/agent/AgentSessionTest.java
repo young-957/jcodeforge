@@ -9,6 +9,7 @@ import dev.jcodeforge.model.ModelException;
 import dev.jcodeforge.model.ModelRequest;
 import dev.jcodeforge.model.ModelResponse;
 import dev.jcodeforge.model.ModelStreamListener;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
 import dev.jcodeforge.model.TokenUsage;
@@ -18,6 +19,7 @@ import dev.jcodeforge.model.ToolSpec;
 import dev.jcodeforge.permission.ModePermissionPolicy;
 import dev.jcodeforge.permission.PermissionMode;
 import dev.jcodeforge.permission.PermissionPrompter;
+import dev.jcodeforge.permission.PermissionResponse;
 import dev.jcodeforge.process.ProcessRunner;
 import dev.jcodeforge.session.SessionJournal;
 import dev.jcodeforge.tools.Tool;
@@ -125,7 +127,7 @@ class AgentSessionTest {
                     tools,
                     context(runner),
                     new ModePermissionPolicy(PermissionMode.PLAN),
-                    (tool, toolInput) -> true,
+                    (tool, toolInput) -> PermissionResponse.ALLOW_ONCE,
                     AgentEventListener.noop()
             );
 
@@ -138,6 +140,92 @@ class AgentSessionTest {
             );
             assertTrue(result.error());
             assertTrue(result.content().contains("Permission denied"));
+        }
+    }
+
+    @Test
+    void denyingOnceLetsTheModelContinueButDoesNotExecuteTheTool() {
+        JsonNode input = JsonNodeFactory.instance.objectNode().put("command", "ls");
+        QueueModelClient model = new QueueModelClient(List.of(
+                new ModelResponse(
+                        List.of(new ToolCallBlock("tool-1", "dangerous", input)),
+                        StopReason.TOOL_USE,
+                        TokenUsage.EMPTY
+                ),
+                new ModelResponse(
+                        List.of(new TextBlock("I used another approach.")),
+                        StopReason.END_TURN,
+                        TokenUsage.EMPTY
+                )
+        ));
+        AtomicInteger executions = new AtomicInteger();
+
+        try (ProcessRunner runner = new ProcessRunner()) {
+            AgentSession session = new AgentSession(
+                    new AgentConfig("test-model", 1_000, 5, "system"),
+                    model,
+                    new ToolRegistry().register(new DangerousTool(executions)),
+                    context(runner),
+                    new ModePermissionPolicy(PermissionMode.DEFAULT),
+                    (tool, toolInput) -> PermissionResponse.DENY_ONCE,
+                    AgentEventListener.noop()
+            );
+
+            AgentRunResult result = session.submit("inspect");
+
+            assertEquals(StopReason.END_TURN, result.stopReason());
+            assertEquals(2, model.requests.size());
+            assertEquals(0, executions.get());
+            ToolResultBlock denied = assertInstanceOf(
+                    ToolResultBlock.class,
+                    session.history().get(2).content().get(0)
+            );
+            assertTrue(denied.content().contains("tool call only"));
+        }
+    }
+
+    @Test
+    void allowsTheSameToolWithoutRepromptingForTheRestOfTheProcess() {
+        JsonNode input = JsonNodeFactory.instance.objectNode().put("command", "safe test");
+        QueueModelClient model = new QueueModelClient(List.of(
+                new ModelResponse(
+                        List.of(new ToolCallBlock("tool-1", "dangerous", input)),
+                        StopReason.TOOL_USE,
+                        TokenUsage.EMPTY
+                ),
+                new ModelResponse(
+                        List.of(new ToolCallBlock("tool-2", "dangerous", input)),
+                        StopReason.TOOL_USE,
+                        TokenUsage.EMPTY
+                ),
+                new ModelResponse(
+                        List.of(new TextBlock("done")),
+                        StopReason.END_TURN,
+                        TokenUsage.EMPTY
+                )
+        ));
+        AtomicInteger prompts = new AtomicInteger();
+        AtomicInteger executions = new AtomicInteger();
+
+        try (ProcessRunner runner = new ProcessRunner()) {
+            AgentSession session = new AgentSession(
+                    new AgentConfig("test-model", 1_000, 5, "system"),
+                    model,
+                    new ToolRegistry().register(new DangerousTool(executions)),
+                    context(runner),
+                    new ModePermissionPolicy(PermissionMode.DEFAULT),
+                    (tool, toolInput) -> {
+                        prompts.incrementAndGet();
+                        return PermissionResponse.ALLOW_FOR_SESSION;
+                    },
+                    AgentEventListener.noop()
+            );
+
+            AgentRunResult result = session.submit("run twice");
+
+            assertEquals(StopReason.END_TURN, result.stopReason());
+            assertEquals(1, prompts.get());
+            assertEquals(2, executions.get());
         }
     }
 
@@ -174,6 +262,49 @@ class AgentSessionTest {
             assertEquals("model-b", session.model());
             assertEquals("model-a", model.requests.get(0).model());
             assertEquals("model-b", model.requests.get(1).model());
+            assertEquals(4, session.history().size());
+        }
+    }
+
+    @Test
+    void changesReasoningEffortForTheNextRequestWithoutDiscardingHistory() {
+        QueueModelClient model = new QueueModelClient(List.of(
+                new ModelResponse(
+                        List.of(new TextBlock("first")),
+                        StopReason.END_TURN,
+                        TokenUsage.EMPTY
+                ),
+                new ModelResponse(
+                        List.of(new TextBlock("second")),
+                        StopReason.END_TURN,
+                        TokenUsage.EMPTY
+                )
+        ));
+
+        try (ProcessRunner runner = new ProcessRunner()) {
+            AgentSession session = new AgentSession(
+                    new AgentConfig(
+                            "model-a",
+                            1_000,
+                            5,
+                            "system",
+                            ReasoningEffort.LOW
+                    ),
+                    model,
+                    new ToolRegistry(),
+                    context(runner),
+                    new ModePermissionPolicy(PermissionMode.DEFAULT),
+                    PermissionPrompter.denyAll(),
+                    AgentEventListener.noop()
+            );
+
+            session.submit("first turn");
+            session.switchReasoningEffort(ReasoningEffort.HIGH);
+            session.submit("second turn");
+
+            assertEquals(ReasoningEffort.HIGH, session.reasoningEffort());
+            assertEquals(ReasoningEffort.LOW, model.requests.get(0).reasoningEffort());
+            assertEquals(ReasoningEffort.HIGH, model.requests.get(1).reasoningEffort());
             assertEquals(4, session.history().size());
         }
     }
@@ -265,6 +396,7 @@ class AgentSessionTest {
     @Test
     void forwardsStreamingDeltasAndCompletesTheRenderedLineOnce() {
         StringBuilder streamed = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
         AtomicInteger completed = new AtomicInteger();
         ModelClient model = new ModelClient() {
             @Override
@@ -277,6 +409,7 @@ class AgentSessionTest {
                     ModelRequest request,
                     ModelStreamListener listener
             ) {
+                listener.onThinkingDelta("先想");
                 listener.onTextDelta("你");
                 listener.onTextDelta("好");
                 return new ModelResponse(
@@ -287,6 +420,11 @@ class AgentSessionTest {
             }
         };
         AgentEventListener events = new AgentEventListener() {
+            @Override
+            public void onAssistantThinkingDelta(String delta) {
+                thinking.append(delta);
+            }
+
             @Override
             public void onAssistantTextDelta(String text) {
                 streamed.append(text);
@@ -312,6 +450,7 @@ class AgentSessionTest {
             AgentRunResult result = session.submit("stream");
 
             assertEquals("你好", streamed.toString());
+            assertEquals("先想", thinking.toString());
             assertEquals("你好", result.finalText());
             assertEquals(1, completed.get());
         }

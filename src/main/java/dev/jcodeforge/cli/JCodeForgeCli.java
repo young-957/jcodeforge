@@ -11,14 +11,17 @@ import dev.jcodeforge.cli.command.CommandDisposition;
 import dev.jcodeforge.cli.command.ExitCommand;
 import dev.jcodeforge.cli.command.HelpCommand;
 import dev.jcodeforge.cli.command.ModelCommand;
+import dev.jcodeforge.cli.command.ReasoningCommand;
 import dev.jcodeforge.cli.command.RetryCommand;
 import dev.jcodeforge.cli.command.SessionCommand;
 import dev.jcodeforge.cli.command.SlashCommandRegistry;
+import dev.jcodeforge.cli.command.ThinkingCommand;
 import dev.jcodeforge.model.CachingModelCatalog;
 import dev.jcodeforge.model.ModelCatalog;
 import dev.jcodeforge.model.ModelClient;
 import dev.jcodeforge.model.ModelException;
 import dev.jcodeforge.model.RetryingModelClient;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.permission.ModePermissionPolicy;
 import dev.jcodeforge.permission.PermissionMode;
@@ -101,6 +104,20 @@ public final class JCodeForgeCli implements Callable<Integer> {
     private int maxTokens;
 
     @Option(
+            names = "--reasoning-effort",
+            description = "Reasoning effort: auto, low, medium, or high.",
+            converter = ReasoningEffortConverter.class
+    )
+    private ReasoningEffort reasoningEffort;
+
+    @Option(
+            names = "--show-thinking",
+            negatable = true,
+            description = "Show provider-supplied thinking summaries."
+    )
+    private Boolean showThinking;
+
+    @Option(
             names = {"-p", "--print"},
             description = "Run one non-interactive request and exit."
     )
@@ -142,6 +159,8 @@ public final class JCodeForgeCli implements Callable<Integer> {
         }
 
         try {
+            ReasoningEffort resolvedReasoningEffort = resolveReasoningEffort();
+            boolean resolvedShowThinking = resolveShowThinking();
             Workspace workspace = new Workspace(workspacePath);
             JsonlSessionStore sessionStore = new JsonlSessionStore(workspace);
             boolean interactive = printPrompt == null;
@@ -167,14 +186,25 @@ public final class JCodeForgeCli implements Callable<Integer> {
                         ? new ConsolePermissionPrompter(terminal)
                         : PermissionPrompter.denyAll();
                 SessionState sessionState = launch.storedSession().state();
+                TerminalAgentEvents terminalEvents = new TerminalAgentEvents(
+                        terminal,
+                        debug,
+                        resolvedShowThinking
+                );
                 AgentSession session = new AgentSession(
-                        new AgentConfig(launch.model(), maxTokens, maxTurns, systemPrompt),
+                        new AgentConfig(
+                                launch.model(),
+                                maxTokens,
+                                maxTurns,
+                                systemPrompt,
+                                resolvedReasoningEffort
+                        ),
                         modelClient,
                         tools,
                         toolContext,
                         new ModePermissionPolicy(permissionMode),
                         prompter,
-                        new TerminalAgentEvents(terminal, debug),
+                        terminalEvents,
                         sessionState.history(),
                         launch.storedSession().journal()
                 );
@@ -193,6 +223,7 @@ public final class JCodeForgeCli implements Callable<Integer> {
                         launch.model(),
                         launch.provider(),
                         modelCatalog,
+                        terminalEvents,
                         sessionState,
                         launch.storedSession().resumed()
                 );
@@ -213,16 +244,27 @@ public final class JCodeForgeCli implements Callable<Integer> {
             String resolvedModel,
             ModelProvider resolvedProvider,
             ModelCatalog modelCatalog,
+            ThinkingDisplayControl thinkingDisplay,
             SessionState sessionState,
             boolean resumed
     ) {
         SlashCommandRegistry commands = createSlashCommands(sessionState, resumed);
-        CommandContext commandContext = new CommandContext(session, terminal, modelCatalog);
+        CommandContext commandContext = new CommandContext(
+                session,
+                terminal,
+                modelCatalog,
+                thinkingDisplay
+        );
         terminal.println("JCodeForge 0.1.0 — Java coding-agent learning project");
         terminal.println("Workspace: " + workspace.root());
         terminal.println(
                 "Model: " + resolvedModel + " | provider: " + resolvedProvider.cliValue()
                         + " | permissions: " + permissionMode.cliValue()
+        );
+        terminal.println(
+                "Reasoning: " + session.reasoningEffort().apiValue()
+                        + " | thinking: "
+                        + (thinkingDisplay.thinkingVisible() ? "shown" : "hidden")
         );
         terminal.println(
                 "Session: " + sessionState.id()
@@ -283,6 +325,8 @@ public final class JCodeForgeCli implements Callable<Integer> {
                 .register(new HelpCommand(commands))
                 .register(new ClearCommand())
                 .register(new ModelCommand())
+                .register(new ReasoningCommand())
+                .register(new ThinkingCommand())
                 .register(new RetryCommand())
                 .register(new SessionCommand(
                         sessionState.id(),
@@ -362,6 +406,37 @@ public final class JCodeForgeCli implements Callable<Integer> {
         return resumedProvider == null
                 ? ModelProvider.ANTHROPIC
                 : ModelProvider.parse(resumedProvider);
+    }
+
+    private ReasoningEffort resolveReasoningEffort() {
+        if (reasoningEffort != null) {
+            return reasoningEffort;
+        }
+        String configured = firstNonBlank(
+                System.getenv("JFORGE_REASONING_EFFORT"),
+                System.getenv("JCODE_REASONING_EFFORT")
+        );
+        return configured == null ? ReasoningEffort.AUTO : ReasoningEffort.parse(configured);
+    }
+
+    private boolean resolveShowThinking() {
+        if (showThinking != null) {
+            return showThinking;
+        }
+        String configured = firstNonBlank(
+                System.getenv("JFORGE_SHOW_THINKING"),
+                System.getenv("JCODE_SHOW_THINKING")
+        );
+        if (configured == null) {
+            return false;
+        }
+        return switch (configured.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "1", "true", "yes", "on" -> true;
+            case "0", "false", "no", "off" -> false;
+            default -> throw new IllegalArgumentException(
+                    "JFORGE_SHOW_THINKING must be true/false, yes/no, on/off, or 1/0"
+            );
+        };
     }
 
     private static ModelClient createModelClient(ModelProvider provider) {

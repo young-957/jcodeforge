@@ -8,6 +8,7 @@ import dev.jcodeforge.model.ModelRequest;
 import dev.jcodeforge.model.ModelResponse;
 import dev.jcodeforge.model.ModelRetry;
 import dev.jcodeforge.model.ModelStreamListener;
+import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.Role;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
@@ -17,6 +18,7 @@ import dev.jcodeforge.model.ToolResultBlock;
 import dev.jcodeforge.permission.PermissionDecision;
 import dev.jcodeforge.permission.PermissionPolicy;
 import dev.jcodeforge.permission.PermissionPrompter;
+import dev.jcodeforge.permission.PermissionResponse;
 import dev.jcodeforge.session.SessionJournal;
 import dev.jcodeforge.tools.Tool;
 import dev.jcodeforge.tools.ToolContext;
@@ -24,8 +26,10 @@ import dev.jcodeforge.tools.ToolExecutionResult;
 import dev.jcodeforge.tools.ToolRegistry;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * The single agentic loop. It knows how to route structured calls but knows
@@ -41,7 +45,9 @@ public final class AgentSession implements SessionControl {
     private final AgentEventListener events;
     private final SessionJournal sessionJournal;
     private final List<ChatMessage> history;
+    private final Set<String> sessionAllowedTools = new HashSet<>();
     private String model;
+    private ReasoningEffort reasoningEffort;
 
     public AgentSession(
             AgentConfig config,
@@ -88,6 +94,7 @@ public final class AgentSession implements SessionControl {
                 Objects.requireNonNull(initialHistory, "initialHistory")
         );
         this.model = config.model();
+        this.reasoningEffort = config.reasoningEffort();
     }
 
     public AgentRunResult submit(String userInput) {
@@ -127,7 +134,8 @@ public final class AgentSession implements SessionControl {
                                 config.maxTokens(),
                                 config.systemPrompt(),
                                 history,
-                                toolRegistry.specs()
+                                toolRegistry.specs(),
+                                reasoningEffort
                         ),
                         streamListener()
                 );
@@ -174,6 +182,11 @@ public final class AgentSession implements SessionControl {
     private ModelStreamListener streamListener() {
         return new ModelStreamListener() {
             @Override
+            public void onThinkingDelta(String thinking) {
+                events.onAssistantThinkingDelta(thinking);
+            }
+
+            @Override
             public void onTextDelta(String text) {
                 events.onAssistantTextDelta(text);
             }
@@ -214,6 +227,16 @@ public final class AgentSession implements SessionControl {
     }
 
     @Override
+    public ReasoningEffort reasoningEffort() {
+        return reasoningEffort;
+    }
+
+    @Override
+    public void switchReasoningEffort(ReasoningEffort effort) {
+        reasoningEffort = Objects.requireNonNull(effort, "effort");
+    }
+
+    @Override
     public int messageCount() {
         return history.size();
     }
@@ -248,12 +271,22 @@ public final class AgentSession implements SessionControl {
             events.onToolFinish(call, result);
             return new ToolResultBlock(call.id(), result.output(), true);
         }
-        if (decision == PermissionDecision.ASK && !permissionPrompter.approve(tool, call.input())) {
-            ToolExecutionResult result = ToolExecutionResult.error(
-                    "User declined permission for " + tool.spec().name()
+        if (decision == PermissionDecision.ASK && !sessionAllowedTools.contains(tool.spec().name())) {
+            PermissionResponse response = Objects.requireNonNull(
+                    permissionPrompter.request(tool, call.input()),
+                    "permission response"
             );
-            events.onToolFinish(call, result);
-            return new ToolResultBlock(call.id(), result.output(), true);
+            if (response == PermissionResponse.ALLOW_FOR_SESSION) {
+                sessionAllowedTools.add(tool.spec().name());
+            } else if (response == PermissionResponse.DENY_ONCE) {
+                ToolExecutionResult result = ToolExecutionResult.error(
+                        "User declined permission for " + tool.spec().name()
+                                + ". This denial applies to this tool call only; "
+                                + "do not retry the same restricted action."
+                );
+                events.onToolFinish(call, result);
+                return new ToolResultBlock(call.id(), result.output(), true);
+            }
         }
 
         events.onToolStart(call, tool.describeAction(call.input()));

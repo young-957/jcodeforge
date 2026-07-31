@@ -7,15 +7,24 @@ import dev.jcodeforge.tools.ToolExecutionResult;
 
 import java.util.Objects;
 
-public final class TerminalAgentEvents implements AgentEventListener {
+public final class TerminalAgentEvents implements AgentEventListener, ThinkingDisplayControl {
     private final TerminalIO terminal;
     private final StreamingMarkdownRenderer markdown;
+    private final StreamingMarkdownRenderer thinkingMarkdown;
     private final boolean debug;
+    private boolean thinkingVisible;
+    private boolean thinkingStarted;
 
     public TerminalAgentEvents(TerminalIO terminal, boolean debug) {
+        this(terminal, debug, false);
+    }
+
+    public TerminalAgentEvents(TerminalIO terminal, boolean debug, boolean thinkingVisible) {
         this.terminal = Objects.requireNonNull(terminal, "terminal");
         this.markdown = new StreamingMarkdownRenderer(terminal);
+        this.thinkingMarkdown = new StreamingMarkdownRenderer(terminal);
         this.debug = debug;
+        this.thinkingVisible = thinkingVisible;
     }
 
     @Override
@@ -26,13 +35,38 @@ public final class TerminalAgentEvents implements AgentEventListener {
     }
 
     @Override
+    public void onAssistantThinkingDelta(String thinking) {
+        if (!thinkingVisible || thinking.isEmpty()) {
+            return;
+        }
+        if (!thinkingStarted) {
+            markdown.complete();
+            terminal.println("[thinking]");
+            thinkingStarted = true;
+        }
+        thinkingMarkdown.append(thinking);
+    }
+
+    @Override
     public void onAssistantTextDelta(String text) {
+        finishThinkingIfNecessary();
         markdown.append(text);
     }
 
     @Override
     public void onAssistantTextComplete() {
+        finishThinkingIfNecessary();
         markdown.complete();
+    }
+
+    @Override
+    public boolean thinkingVisible() {
+        return thinkingVisible;
+    }
+
+    @Override
+    public void setThinkingVisible(boolean visible) {
+        thinkingVisible = visible;
     }
 
     @Override
@@ -70,6 +104,15 @@ public final class TerminalAgentEvents implements AgentEventListener {
         int newline = output.indexOf('\n');
         String first = newline >= 0 ? output.substring(0, newline) : output;
         return first.length() <= 300 ? first : first.substring(0, 300) + "…";
+    }
+
+    private void finishThinkingIfNecessary() {
+        if (!thinkingStarted) {
+            return;
+        }
+        thinkingMarkdown.complete();
+        terminal.println("");
+        thinkingStarted = false;
     }
 
     private static String formatDelay(ModelRetry retry) {

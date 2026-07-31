@@ -67,11 +67,41 @@ class TerminalAgentEventsTest {
         assertFalse(text.contains("| --- |"));
     }
 
+    @Test
+    void hidesThinkingByDefaultAndCanShowItSeparatelyFromTheAnswer() {
+        StringWriter hiddenOutput = new StringWriter();
+        TerminalAgentEvents hidden = events(hiddenOutput);
+        hidden.onAssistantThinkingDelta("private summary");
+        hidden.onAssistantTextDelta("answer");
+        hidden.onAssistantTextComplete();
+        assertEquals("answer\n", hiddenOutput.toString());
+
+        StringWriter visibleOutput = new StringWriter();
+        TerminalAgentEvents visible = new TerminalAgentEvents(
+                terminal(visibleOutput),
+                false,
+                true
+        );
+        visible.onAssistantThinkingDelta("先检查项目。");
+        visible.onAssistantTextDelta("最终答案");
+        visible.onAssistantTextComplete();
+
+        String rendered = visibleOutput.toString();
+        assertTrue(rendered.contains("[thinking]"));
+        assertTrue(rendered.contains("先检查项目。"));
+        assertTrue(rendered.contains("最终答案"));
+        assertTrue(rendered.indexOf("先检查项目。") < rendered.indexOf("最终答案"));
+    }
+
     private static TerminalAgentEvents events(StringWriter output) {
+        return new TerminalAgentEvents(terminal(output), false);
+    }
+
+    private static TerminalIO terminal(StringWriter output) {
         TerminalIO terminal = new TerminalIO(
                 new BufferedReader(new StringReader("")),
                 new PrintWriter(output, true)
         );
-        return new TerminalAgentEvents(terminal, false);
+        return terminal;
     }
 }

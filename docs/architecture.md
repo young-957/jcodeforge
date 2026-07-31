@@ -54,21 +54,26 @@ Anthropic/OpenAI SDK 或任何厂商的 HTTP JSON 形状。
 
 - `AnthropicHttpModelClient` 映射 Messages API 的 `tool_use` /
   `tool_result` 内容块，同时支持 `x-api-key` 与 Bearer 两种认证。模型返回的
-  `thinking` / `redacted_thinking` 不会展示为回答，但会原样保留在历史中，
-  以满足后续工具回合的协议连续性。流式模式解析 SSE 的 message/content block
-  生命周期，并在 `content_block_stop` 后把分段工具 JSON 解析为对象。
+  `thinking` / `redacted_thinking` 会原样保留在历史中，以满足后续工具回合的协议
+  连续性；是否把 Provider 返回的 thinking 摘要展示到终端由 CLI 独立控制。流式模式
+  解析 SSE 的 message/content block 生命周期，并在 `content_block_stop` 后把分段
+  工具 JSON 解析为对象。
 - `OpenAiCompatibleModelClient` 映射 Chat Completions 的
-  `tool_calls` / `tool` 消息；流式模式累积 text delta 和 function call 的名称、
-  ID 与参数片段。
+  `tool_calls` / `tool` 消息；流式模式累积 text、`reasoning_content` delta 和
+  function call 的名称、ID 与参数片段。
 
 两者都转换为同一套 `ModelRequest`、`ModelResponse` 和 `ContentBlock`，
 并通过同一个 `ModelCatalog` 暴露 provider 的 `/models` 目录，因此工具循环、
 权限和工作区代码不需要知道当前模型网关。
 
-`ModelClient.stream` 和 `ModelStreamListener` 是厂商无关的增量边界。不能原生
-流式的测试或适配器可使用默认实现，将一次性响应作为单个增量发出。
+`ReasoningEffort` 是厂商无关的 `auto/low/medium/high` 请求设置。Anthropic
+适配器将非 auto 值映射为 `output_config.effort`，OpenAI-compatible 适配器映射为
+`reasoning_effort`。不支持该档位的模型由 Provider 返回明确错误，用户可切回 auto。
+
+`ModelClient.stream` 和 `ModelStreamListener` 是厂商无关的文本与 thinking 增量边界。
+不能原生流式的测试或适配器可使用默认实现，将一次性响应作为单个增量发出。
 `RetryingModelClient` 包装具体 provider，对 EOF、超时、连接失败和可恢复 HTTP
-状态执行带抖动的指数退避。若当前尝试已经向终端发出文本，则不自动重试，避免重复
+状态执行带抖动的指数退避。若当前尝试已经发出文本或 thinking，则不自动重试，避免重复
 展示；HTTP 错误分类和 `Retry-After` 解析由 provider 共用。
 
 `ModelCatalogParser` 将厂商响应规整为 `ModelDescriptor`。对于带方舟能力元数据的
@@ -79,7 +84,7 @@ Anthropic/OpenAI SDK 或任何厂商的 HTTP JSON 形状。
 ### `agent`
 
 维护消息历史并实现唯一的 Agent 循环。该层只做调度，不包含具体文件和 Shell 逻辑。
-`SessionControl` 是供交互命令使用的窄接口，目前只允许读取/切换模型、清空会话和
+`SessionControl` 是供交互命令使用的窄接口，允许读取/切换模型和推理强度、清空会话、
 查询消息数，以及继续待处理回合。
 
 用户消息写入日志后、最终 assistant 消息写入前的状态称为“待处理回合”。模型请求
@@ -101,6 +106,9 @@ Jackson、文件格式或具体存储位置。
 的运行时模型；下一次构造厂商无关的 `ModelRequest` 时自然生效，因此 Anthropic
 和 OpenAI-compatible 共用同一套发现与切换逻辑。目录加载失败时，命令退回手动
 输入，不影响 Agent 主循环。
+
+`/reasoning` 只更新 `SessionControl` 中的运行时推理强度，下一次构造 `ModelRequest`
+时生效；`/thinking` 通过 `ThinkingDisplayControl` 更新终端展示策略，不改变消息历史。
 
 ### `cli`
 
@@ -130,7 +138,9 @@ JLine `AttributedString`，不会把模型文本转换为 HTML。真实终端按
 
 ### `permission`
 
-采用 deny/ask/allow 三态决策。权限不是提示词建议，而是模型无法绕过的确定性执行边界。
+策略层采用 deny/ask/allow 三态决策；交互层把 ask 细分为允许一次、当前进程允许该工具、
+仅拒绝当前调用。拒绝结果会明确告诉模型只拒绝了这一次调用，因此模型可以选择其他方法。
+权限不是提示词建议，而是模型无法绕过的确定性执行边界。
 
 ### `session`
 

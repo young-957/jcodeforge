@@ -8,7 +8,7 @@ import java.util.function.DoubleSupplier;
 
 /**
  * Provider-neutral retry decorator. A streaming attempt is never retried after
- * text has already been shown to the user, which prevents duplicated output.
+ * streamed content has already been emitted, which prevents duplicated output.
  */
 public final class RetryingModelClient implements ModelClient, ModelCatalog {
     private final ModelClient delegate;
@@ -161,6 +161,14 @@ public final class RetryingModelClient implements ModelClient, ModelCatalog {
         @Override
         public ModelResponse execute() {
             return delegate.stream(request, new ModelStreamListener() {
+                @Override
+                public void onThinkingDelta(String thinking) {
+                    if (!thinking.isEmpty()) {
+                        outputWasShown = true;
+                    }
+                    downstream.onThinkingDelta(thinking);
+                }
+
                 @Override
                 public void onTextDelta(String text) {
                     if (!text.isEmpty()) {
