@@ -122,6 +122,7 @@ public final class JsonlSessionStore {
                                 transcript,
                                 provider,
                                 model,
+                                List.of(),
                                 List.of()
                         ),
                         journal,
@@ -180,7 +181,8 @@ public final class JsonlSessionStore {
                     loaded.transcript(),
                     loaded.provider(),
                     loaded.model(),
-                    repairedHistory
+                    repairedHistory,
+                    loaded.queuedPrompts()
             );
             return new StoredSession(repaired, journal, true);
         } catch (RuntimeException e) {
@@ -198,6 +200,40 @@ public final class JsonlSessionStore {
 
     public Path sessionsDirectory() {
         return sessionsDirectory;
+    }
+
+    /**
+     * Deletes one transcript while holding the same advisory lock used by an
+     * open {@link SessionJournal}. A locked file is never unlinked: callers must
+     * close their in-process {@link StoredSession} first, and an external CLI
+     * owner produces an explicit "already open" failure.
+     */
+    public boolean delete(String sessionId) {
+        Path transcript = transcriptPath(validateSessionId(sessionId));
+        if (!Files.exists(transcript, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        if (!Files.isRegularFile(transcript, LinkOption.NOFOLLOW_LINKS)) {
+            throw new SessionStoreException("Session transcript is not a regular file: " + transcript);
+        }
+        try (FileChannel channel = FileChannel.open(transcript, StandardOpenOption.WRITE)) {
+            FileLock acquired;
+            try {
+                acquired = channel.tryLock();
+            } catch (OverlappingFileLockException e) {
+                acquired = null;
+            }
+            if (acquired == null) {
+                throw new SessionStoreException(
+                        "Session is already open in another JCodeForge process: " + sessionId
+                );
+            }
+            try (FileLock heldLock = acquired) {
+                return Files.deleteIfExists(transcript);
+            }
+        } catch (IOException e) {
+            throw new SessionStoreException("Cannot delete session transcript: " + transcript, e);
+        }
     }
 
     private Optional<Path> latestTranscript() {
@@ -333,6 +369,64 @@ public final class JsonlSessionStore {
             case "cleared" -> {
                 requireStarted(state, lineNumber);
                 state.history.clear();
+                state.queuedPrompts.clear();
+                state.updatedAt = timestamp;
+            }
+            case "prompt_queued" -> {
+                requireStarted(state, lineNumber);
+                QueuedPrompt prompt = parseQueuedPrompt(
+                        event.path("prompt"),
+                        state.transcript,
+                        lineNumber
+                );
+                state.queuedPrompts.removeIf(existing -> existing.id().equals(prompt.id()));
+                state.queuedPrompts.add(prompt);
+                state.updatedAt = timestamp;
+            }
+            case "prompt_queue_updated" -> {
+                requireStarted(state, lineNumber);
+                QueuedPrompt prompt = parseQueuedPrompt(
+                        event.path("prompt"),
+                        state.transcript,
+                        lineNumber
+                );
+                int index = queuedPromptIndex(state.queuedPrompts, prompt.id());
+                if (index < 0) {
+                    throw corrupt(
+                            state.transcript,
+                            lineNumber,
+                            "updated queue prompt does not exist: " + prompt.id(),
+                            null
+                    );
+                }
+                state.queuedPrompts.set(index, prompt);
+                state.updatedAt = timestamp;
+            }
+            case "prompt_queue_removed" -> {
+                requireStarted(state, lineNumber);
+                String promptId = requiredText(
+                        event,
+                        "prompt_id",
+                        state.transcript,
+                        lineNumber
+                );
+                state.queuedPrompts.removeIf(prompt -> prompt.id().equals(promptId));
+                state.updatedAt = timestamp;
+            }
+            case "prompt_queue_started" -> {
+                requireStarted(state, lineNumber);
+                QueuedPrompt prompt = parseQueuedPrompt(
+                        event.path("prompt"),
+                        state.transcript,
+                        lineNumber
+                );
+                state.queuedPrompts.removeIf(queued -> queued.id().equals(prompt.id()));
+                state.history.add(ChatMessage.userText(prompt.text()));
+                state.updatedAt = timestamp;
+            }
+            case "prompt_queue_reordered" -> {
+                requireStarted(state, lineNumber);
+                applyQueueOrder(event.path("prompt_ids"), state, lineNumber);
                 state.updatedAt = timestamp;
             }
             default -> throw corrupt(
@@ -411,6 +505,48 @@ public final class JsonlSessionStore {
             blocks.add(parseContentBlock(block, transcript, lineNumber));
         }
         return new ChatMessage(role, blocks);
+    }
+
+    private QueuedPrompt parseQueuedPrompt(JsonNode prompt, Path transcript, int lineNumber) {
+        if (!prompt.isObject()) {
+            throw corrupt(transcript, lineNumber, "queued prompt must be an object", null);
+        }
+        String id = requiredText(prompt, "id", transcript, lineNumber);
+        String text = requiredText(prompt, "text", transcript, lineNumber);
+        Instant createdAt = requiredInstant(prompt, "created_at", transcript, lineNumber);
+        return new QueuedPrompt(id, text, createdAt);
+    }
+
+    private static void applyQueueOrder(
+            JsonNode rawIds,
+            MutableState state,
+            int lineNumber
+    ) {
+        if (!rawIds.isArray() || rawIds.size() != state.queuedPrompts.size()) {
+            throw corrupt(state.transcript, lineNumber, "queue order must contain every queued prompt", null);
+        }
+        List<QueuedPrompt> reordered = new ArrayList<>(state.queuedPrompts.size());
+        for (JsonNode rawId : rawIds) {
+            if (!rawId.isTextual() || rawId.asText().isBlank()) {
+                throw corrupt(state.transcript, lineNumber, "queue order contains an invalid id", null);
+            }
+            int index = queuedPromptIndex(state.queuedPrompts, rawId.asText());
+            if (index < 0 || reordered.stream().anyMatch(prompt -> prompt.id().equals(rawId.asText()))) {
+                throw corrupt(state.transcript, lineNumber, "queue order contains an unknown or duplicate id", null);
+            }
+            reordered.add(state.queuedPrompts.get(index));
+        }
+        state.queuedPrompts.clear();
+        state.queuedPrompts.addAll(reordered);
+    }
+
+    private static int queuedPromptIndex(List<QueuedPrompt> prompts, String id) {
+        for (int i = 0; i < prompts.size(); i++) {
+            if (prompts.get(i).id().equals(id)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private ContentBlock parseContentBlock(JsonNode block, Path transcript, int lineNumber) {
@@ -561,6 +697,15 @@ public final class JsonlSessionStore {
             Set<PosixFilePermission> permissions
     ) throws IOException {
         try {
+            // macOS File Provider backed folders can block for a long time in
+            // chmod(2), even when the requested mode is already present. Read
+            // first and avoid the metadata write in the common reopen/resume
+            // path. Newly created files still get tightened below whenever the
+            // process umask did not already produce the desired permissions.
+            if (Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS)
+                    .equals(permissions)) {
+                return;
+            }
             Files.setPosixFilePermissions(path, permissions);
         } catch (UnsupportedOperationException ignored) {
             // Non-POSIX filesystems rely on their native owner permissions.
@@ -720,6 +865,47 @@ public final class JsonlSessionStore {
             append(event("cleared", clock.instant()));
         }
 
+        @Override
+        public void queuedPromptAdded(QueuedPrompt prompt) {
+            Objects.requireNonNull(prompt, "prompt");
+            ObjectNode event = event("prompt_queued", clock.instant());
+            event.set("prompt", encodeQueuedPrompt(prompt));
+            append(event);
+        }
+
+        @Override
+        public void queuedPromptUpdated(QueuedPrompt prompt) {
+            Objects.requireNonNull(prompt, "prompt");
+            ObjectNode event = event("prompt_queue_updated", clock.instant());
+            event.set("prompt", encodeQueuedPrompt(prompt));
+            append(event);
+        }
+
+        @Override
+        public void queuedPromptRemoved(String promptId) {
+            requireNonBlank(promptId, "promptId");
+            ObjectNode event = event("prompt_queue_removed", clock.instant());
+            event.put("prompt_id", promptId);
+            append(event);
+        }
+
+        @Override
+        public void queuedPromptStarted(QueuedPrompt prompt) {
+            Objects.requireNonNull(prompt, "prompt");
+            ObjectNode event = event("prompt_queue_started", clock.instant());
+            event.set("prompt", encodeQueuedPrompt(prompt));
+            append(event);
+        }
+
+        @Override
+        public void queuedPromptsReordered(List<String> promptIds) {
+            Objects.requireNonNull(promptIds, "promptIds");
+            ObjectNode event = event("prompt_queue_reordered", clock.instant());
+            ArrayNode ids = event.putArray("prompt_ids");
+            promptIds.forEach(ids::add);
+            append(event);
+        }
+
         private ObjectNode event(String type, Instant timestamp) {
             ObjectNode event = objectMapper.createObjectNode();
             event.put("version", SCHEMA_VERSION);
@@ -735,6 +921,14 @@ public final class JsonlSessionStore {
             for (ContentBlock block : message.content()) {
                 content.add(encodeContentBlock(block));
             }
+            return encoded;
+        }
+
+        private ObjectNode encodeQueuedPrompt(QueuedPrompt prompt) {
+            ObjectNode encoded = objectMapper.createObjectNode();
+            encoded.put("id", prompt.id());
+            encoded.put("text", prompt.text());
+            encoded.put("created_at", prompt.createdAt().toString());
             return encoded;
         }
 
@@ -832,10 +1026,13 @@ public final class JsonlSessionStore {
             try {
                 lock.release();
             } catch (IOException ignored) {
+                // Releasing the file lock on close is best-effort; the channel
+                // close below will release it anyway.
             }
             try {
                 channel.close();
             } catch (IOException ignored) {
+                // Closing the transcript channel on shutdown is best-effort.
             }
         }
     }
@@ -843,6 +1040,7 @@ public final class JsonlSessionStore {
     private static final class MutableState {
         private final Path transcript;
         private final List<ChatMessage> history = new ArrayList<>();
+        private final List<QueuedPrompt> queuedPrompts = new ArrayList<>();
         private boolean started;
         private String id;
         private Instant createdAt;
@@ -862,7 +1060,8 @@ public final class JsonlSessionStore {
                     transcript,
                     provider,
                     model,
-                    history
+                    history,
+                    queuedPrompts
             );
         }
     }

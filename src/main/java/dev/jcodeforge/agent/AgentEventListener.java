@@ -20,6 +20,10 @@ public interface AgentEventListener {
     default void onModelRetry(ModelRetry retry) {
     }
 
+    /** Called after a mid-turn correction has entered model-visible history. */
+    default void onSteerApplied(SteeringPrompt prompt) {
+    }
+
     default void onToolStart(ToolCallBlock call, String description) {
     }
 

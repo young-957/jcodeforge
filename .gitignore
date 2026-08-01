@@ -8,3 +8,9 @@ target/
 .env.*
 !.env.example
 *.local
+
+# Swift / SwiftPM (macOS desktop app)
+.build/
+.swiftpm/
+DerivedData/
+macos/JCodeForgeDesktop/build/

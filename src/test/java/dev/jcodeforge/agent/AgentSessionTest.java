@@ -39,6 +39,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -390,6 +395,81 @@ class AgentSessionTest {
             assertEquals(2, session.history().size());
             assertEquals(2, requests.get());
             assertEquals(List.of("message:user", "message:assistant"), journal.events);
+        }
+    }
+
+    @Test
+    void appliesSteerAtAStableBoundaryAndContinuesTheSameRun() throws Exception {
+        CountDownLatch firstRequestStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirstResponse = new CountDownLatch(1);
+        List<ModelRequest> requests = new ArrayList<>();
+        List<SteeringPrompt> applied = new ArrayList<>();
+        AtomicInteger call = new AtomicInteger();
+        ModelClient model = new ModelClient() {
+            @Override
+            public ModelResponse complete(ModelRequest request) {
+                throw new AssertionError("stream entry point expected");
+            }
+
+            @Override
+            public ModelResponse stream(ModelRequest request, ModelStreamListener listener) {
+                requests.add(request);
+                if (call.incrementAndGet() == 1) {
+                    firstRequestStarted.countDown();
+                    try {
+                        assertTrue(releaseFirstResponse.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new ModelException("test interrupted", e);
+                    }
+                    return new ModelResponse(
+                            List.of(new TextBlock("initial answer")),
+                            StopReason.END_TURN,
+                            TokenUsage.EMPTY
+                    );
+                }
+                return new ModelResponse(
+                        List.of(new TextBlock("corrected answer")),
+                        StopReason.END_TURN,
+                        TokenUsage.EMPTY
+                );
+            }
+        };
+        AgentEventListener events = new AgentEventListener() {
+            @Override
+            public void onSteerApplied(SteeringPrompt prompt) {
+                applied.add(prompt);
+            }
+        };
+
+        try (ProcessRunner runner = new ProcessRunner();
+             ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            AgentSession session = new AgentSession(
+                    new AgentConfig("model-a", 1_000, 5, "system"),
+                    model,
+                    new ToolRegistry(),
+                    context(runner),
+                    new ModePermissionPolicy(PermissionMode.DEFAULT),
+                    PermissionPrompter.denyAll(),
+                    events
+            );
+
+            assertFalse(session.offerSteer(new SteeringPrompt("too-early", "not running")));
+            Future<AgentRunResult> running = executor.submit(() -> session.submit("start"));
+            assertTrue(firstRequestStarted.await(5, TimeUnit.SECONDS));
+            SteeringPrompt steer = new SteeringPrompt("steer-1", "focus on the parser");
+            assertTrue(session.offerSteer(steer));
+            releaseFirstResponse.countDown();
+
+            AgentRunResult result = running.get(5, TimeUnit.SECONDS);
+
+            assertEquals("corrected answer", result.finalText());
+            assertEquals(2, requests.size());
+            assertEquals(3, requests.get(1).messages().size());
+            ChatMessage correction = requests.get(1).messages().get(2);
+            assertEquals("focus on the parser", ((TextBlock) correction.content().get(0)).text());
+            assertEquals(List.of(steer), applied);
+            assertFalse(session.offerSteer(new SteeringPrompt("too-late", "already done")));
         }
     }
 

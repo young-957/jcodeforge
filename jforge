@@ -88,10 +88,52 @@ if [[ "${is_information_command}" == false && "${has_credential}" == false ]]; t
     echo "配置已安全保存到 ${JFORGE_ENV_FILE}"
 fi
 
-if ! command -v java >/dev/null 2>&1; then
-    echo "未找到 Java，请先安装 Java 21 或更高版本。" >&2
+jforge_java_major() {
+    local java_bin="$1/bin/java"
+    [[ -x "${java_bin}" ]] || { echo 0; return; }
+    local raw ver major
+    raw="$("${java_bin}" -version 2>&1 | head -n1)"
+    ver="${raw#*\"}"; ver="${ver%%\"*}"
+    major="${ver%%.*}"
+    [[ "${major}" == "1" ]] && { major="${ver#1.}"; major="${major%%.*}"; }
+    major="${major//[^0-9]/}"
+    echo "${major:-0}"
+}
+
+JFORGE_JAVA_HOME=""
+if [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/java" ]] \
+    && [[ "$(jforge_java_major "${JAVA_HOME}")" -ge 21 ]]; then
+    JFORGE_JAVA_HOME="${JAVA_HOME}"
+fi
+if [[ -z "${JFORGE_JAVA_HOME}" && -x /usr/libexec/java_home ]]; then
+    candidate="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"
+    if [[ -n "${candidate}" && -x "${candidate}/bin/java" ]] \
+        && [[ "$(jforge_java_major "${candidate}")" -ge 21 ]]; then
+        JFORGE_JAVA_HOME="${candidate}"
+    fi
+fi
+if [[ -z "${JFORGE_JAVA_HOME}" ]]; then
+    for brew_home in /opt/homebrew/opt/openjdk@21 /usr/local/opt/openjdk@21; do
+        if [[ -x "${brew_home}/bin/java" ]] \
+            && [[ "$(jforge_java_major "${brew_home}")" -ge 21 ]]; then
+            JFORGE_JAVA_HOME="${brew_home}"
+            break
+        fi
+    done
+fi
+if [[ -z "${JFORGE_JAVA_HOME}" ]] && command -v java >/dev/null 2>&1; then
+    path_java_home="$(cd "$(dirname "$(command -v java)")/.." 2>/dev/null && pwd || true)"
+    if [[ -n "${path_java_home}" ]] \
+        && [[ "$(jforge_java_major "${path_java_home}")" -ge 21 ]]; then
+        JFORGE_JAVA_HOME="${path_java_home}"
+    fi
+fi
+if [[ -z "${JFORGE_JAVA_HOME}" ]]; then
+    echo "未找到 Java 21 或更高版本。请安装 Java 21（例如 brew install openjdk@21）后重试。" >&2
     exit 2
 fi
+export JAVA_HOME="${JFORGE_JAVA_HOME}"
+export PATH="${JAVA_HOME}/bin:${PATH}"
 
 needs_build=false
 if [[ ! -f "${JFORGE_JAR}" ]]; then

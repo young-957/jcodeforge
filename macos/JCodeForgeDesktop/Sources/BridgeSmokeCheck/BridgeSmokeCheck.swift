@@ -121,6 +121,19 @@ struct BridgeSmokeCheck {
         markdown.finalize()
         check("markdown.exactSource", markdown.segments.map(\.source).joined() == markdown.rawText)
 
+        let recoveredInline = MarkdownPresentationSanitizer.tolerantInlineSource(
+            "**为什么这么设计？ ** 核心方法是 `runPending"
+        )
+        let renderedInline = (try? AttributedString(markdown: recoveredInline))
+            ?? AttributedString(recoveredInline)
+        let visibleInline = String(renderedInline.characters)
+        check("markdown.streamingBold", visibleInline.contains("为什么这么设计？"))
+        check("markdown.streamingCode", visibleInline.contains("核心方法是 runPending"))
+        check(
+            "markdown.noRawMarkers",
+            !visibleInline.contains("**") && !visibleInline.contains("`")
+        )
+
         let longSource = (0..<500).map {
             "Paragraph \($0): " + String(repeating: "x", count: 32) + "\n\n"
         }.joined()

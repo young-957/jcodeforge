@@ -89,4 +89,9 @@ public record OpenAiCompatibleConfig(
         }
         return null;
     }
+
+    @Override
+    public String toString() {
+        return "OpenAiCompatibleConfig[baseUri=" + baseUri + ", apiKey=***]";
+    }
 }

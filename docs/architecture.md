@@ -95,6 +95,12 @@ Anthropic/OpenAI SDK 或任何厂商的 HTTP JSON 形状。
 使用 no-op journal；CLI 注入工作区本地的 JSONL journal。因此模型调用循环不依赖
 Jackson、文件格式或具体存储位置。
 
+Desktop 运行中的纠正消息通过 `offerSteer` 进入线程安全 inbox，并且只由 Agent 单线程循环
+在模型请求前、完整工具结果后或回合结束前的安全边界追加。它不会插入 assistant
+`tool_call` 与 user `tool_result` 之间。回合结束与 Steer 到达的竞态通过同一把锁关闭；
+来得太晚的 Steer 由 Bridge 自动降级为下一轮 Queue，已经确认接收的 Steer 在失败或取消时
+也会先持久化，避免丢失。
+
 ### `cli.command`
 
 所有 `/...` 命令实现同一个 `SlashCommand` 接口，并通过
@@ -145,8 +151,17 @@ JLine `AttributedString`，不会把模型文本转换为 HTML。真实终端按
 ### `session`
 
 会话采用 `.jcodeforge/sessions/<id>.jsonl` 追加事件流。`session_started` 记录版本、
-工作区、provider 和初始模型，后续只追加 `message`、`model_changed` 与 `cleared`
-事件。所有内容块都有显式编解码，不启用不安全的通用多态反序列化。
+工作区、provider 和初始模型，后续追加 `message`、`model_changed`、`cleared` 以及
+`prompt_queued`、`prompt_queue_updated`、`prompt_queue_removed`、
+`prompt_queue_reordered`、`prompt_queue_started` 等队列事件。所有内容块都有显式编解码，
+不启用不安全的通用多态反序列化。
+
+队列项独立于模型可见历史。`prompt_queue_started` 在一个事件中同时表达“移出队列”和
+“追加 user 消息”，关闭 dequeue 与 history 写入之间的崩溃窗口。恢复含有待执行 Queue 的
+会话时默认暂停，必须由用户显式恢复；当前回合取消或失败也会暂停剩余项。不同 Desktop
+会话可使用 Java 21 虚拟线程并发，但每个 `BridgeSession` 内由单线程 executor 保证回合
+和工具的确定性顺序。完整设计见
+[Composer 2.0、Steer 与 Queue 后端实现说明](composer-steer-queue-backend.md)。
 
 每个打开的记录持有排他文件锁并在追加后强制刷盘。加载器会验证 schema 版本、会话 ID、
 工作区和消息结构；只允许修复最后一条未写完的 JSON。若日志终止于带工具调用的
@@ -158,6 +173,7 @@ assistant 消息，恢复器追加一组“执行结果未知”的失败结果�
 - HTTP 调用仍为同步控制流，但响应体通过 SSE 增量读取并立即展示。
 - Markdown 以完整块为粒度流式渲染；尚未实现可回写已输出行的全屏 TUI。
 - 同一轮的多个工具调用按顺序执行，先保证确定性。
+- 同一会话的 Prompt Queue 严格串行；尚未引入 worktree 前不并发执行写任务。
 - 会话已经追加写入本地 JSONL；暂未实现跨工作区索引和自动压缩。
 - 模型协议通过 CLI/环境变量选择，但同一会话只使用一个适配器。
 - Shell 使用工作区作为当前目录，输出和执行时长均有上限。
@@ -167,7 +183,8 @@ assistant 消息，恢复器追加一组“执行结果未知”的失败结果�
 
 1. 会话 fork、跨工作区索引和历史管理命令。
 2. 分层上下文削减和模型摘要压缩。
-3. 只读工具并行、写工具串行的调度器。
-4. MCP 客户端和延迟工具加载。
-5. 隔离上下文的子 Agent。
-6. 操作系统级 Shell 沙箱与可配置策略。
+3. 可中断 HTTP 流的 interrupt-and-steer，以及只读工具并行调度器。
+4. 二进制附件内容块和多模态 Bridge 协议。
+5. MCP 客户端和延迟工具加载。
+6. 隔离上下文的子 Agent。
+7. 操作系统级 Shell 沙箱与可配置策略。

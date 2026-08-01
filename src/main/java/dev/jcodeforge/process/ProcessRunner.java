@@ -10,23 +10,31 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class ProcessRunner implements AutoCloseable {
     private static final AtomicInteger THREAD_SEQUENCE = new AtomicInteger();
+    private static final int MAX_STREAM_THREADS = 16;
 
-    private final ExecutorService streamReaders = Executors.newCachedThreadPool(runnable -> {
-        Thread thread = new Thread(
-                runnable,
-                "jforge-process-stream-" + THREAD_SEQUENCE.incrementAndGet()
-        );
-        thread.setDaemon(true);
-        return thread;
-    });
+    private final ExecutorService streamReaders = new ThreadPoolExecutor(
+            0, MAX_STREAM_THREADS,
+            60L, TimeUnit.SECONDS,
+            new SynchronousQueue<>(),
+            runnable -> {
+                Thread thread = new Thread(
+                        runnable,
+                        "jforge-process-stream-" + THREAD_SEQUENCE.incrementAndGet()
+                );
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy()
+    );
 
     public ProcessResult run(
             List<String> command,

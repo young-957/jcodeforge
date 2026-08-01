@@ -22,6 +22,7 @@ public final class SystemPromptFactory {
                 - Read a file before calling edit_file. If an edit fails because the file changed, read it again.
                 - Run focused verification when useful and report failures honestly.
                 - Treat tool errors and permission denials as information; adjust the approach instead of hiding them.
+                - Text such as @path or @{path with spaces} is a user-selected workspace file reference. Use read_file when its contents matter.
                 - Do not access paths outside the workspace.
                 - Finish with a concise explanation of the outcome.
 
@@ -30,4 +31,3 @@ public final class SystemPromptFactory {
                 """.formatted(workspace.root(), permissionMode.cliValue()) + projectInstructions;
     }
 }
-

@@ -2,6 +2,8 @@ package dev.jcodeforge.session;
 
 import dev.jcodeforge.model.ChatMessage;
 
+import java.util.List;
+
 /**
  * Append-only persistence boundary used by the agent loop.
  *
@@ -14,6 +16,23 @@ public interface SessionJournal extends AutoCloseable {
     void modelChanged(String model);
 
     void cleared();
+
+    /** Persist a prompt without adding it to model-visible conversation history. */
+    default void queuedPromptAdded(QueuedPrompt prompt) {
+    }
+
+    default void queuedPromptUpdated(QueuedPrompt prompt) {
+    }
+
+    default void queuedPromptRemoved(String promptId) {
+    }
+
+    /** Atomically removes a queued prompt and turns it into model-visible user history. */
+    default void queuedPromptStarted(QueuedPrompt prompt) {
+    }
+
+    default void queuedPromptsReordered(List<String> promptIds) {
+    }
 
     @Override
     default void close() {

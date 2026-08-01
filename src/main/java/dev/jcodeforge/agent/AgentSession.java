@@ -20,12 +20,15 @@ import dev.jcodeforge.permission.PermissionPolicy;
 import dev.jcodeforge.permission.PermissionPrompter;
 import dev.jcodeforge.permission.PermissionResponse;
 import dev.jcodeforge.session.SessionJournal;
+import dev.jcodeforge.session.QueuedPrompt;
 import dev.jcodeforge.tools.Tool;
 import dev.jcodeforge.tools.ToolContext;
 import dev.jcodeforge.tools.ToolExecutionResult;
 import dev.jcodeforge.tools.ToolRegistry;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -40,14 +43,19 @@ public final class AgentSession implements SessionControl {
     private final ModelClient modelClient;
     private final ToolRegistry toolRegistry;
     private final ToolContext toolContext;
-    private final PermissionPolicy permissionPolicy;
+    private volatile PermissionPolicy permissionPolicy;
     private final PermissionPrompter permissionPrompter;
     private final AgentEventListener events;
     private final SessionJournal sessionJournal;
     private final List<ChatMessage> history;
     private final Set<String> sessionAllowedTools = new HashSet<>();
+    private final Object steeringLock = new Object();
+    private final Deque<SteeringPrompt> steeringInbox = new ArrayDeque<>();
     private String model;
     private ReasoningEffort reasoningEffort;
+    private volatile Thread runningThread;
+    private volatile boolean cancelRequested;
+    private boolean acceptingSteers;
 
     public AgentSession(
             AgentConfig config,
@@ -111,6 +119,34 @@ public final class AgentSession implements SessionControl {
         return runPendingTurn();
     }
 
+    /**
+     * Append a user message and run a turn even when a previous turn is still
+     * pending (e.g. after an interrupt). The new message acts as a correction:
+     * the model sees the original request plus the correction and decides
+     * whether to continue. The CLI keeps the blocking {@link #submit(String)};
+     * the desktop Bridge uses this so interrupt-then-redirect works like a
+     * chat UI instead of forcing a clear.
+     */
+    public AgentRunResult submitCorrection(String userInput) {
+        if (userInput == null || userInput.isBlank()) {
+            throw new IllegalArgumentException("userInput must not be blank");
+        }
+        appendMessage(ChatMessage.userText(userInput));
+        return runPendingTurn();
+    }
+
+    /**
+     * Starts a queued turn with one atomic journal event that both removes the
+     * queue entry and appends its user message. This closes the crash window
+     * between dequeue and conversation persistence.
+     */
+    public AgentRunResult submitQueuedPrompt(QueuedPrompt prompt) {
+        Objects.requireNonNull(prompt, "prompt");
+        sessionJournal.queuedPromptStarted(prompt);
+        history.add(ChatMessage.userText(prompt.text()));
+        return runPendingTurn();
+    }
+
     @Override
     public AgentRunResult retry() {
         if (!hasPendingTurn()) {
@@ -120,11 +156,29 @@ public final class AgentSession implements SessionControl {
     }
 
     private AgentRunResult runPendingTurn() {
+        cancelRequested = false;
+        runningThread = Thread.currentThread();
+        synchronized (steeringLock) {
+            acceptingSteers = true;
+        }
+        try {
+            return runPendingTurnLoop();
+        } finally {
+            persistUnappliedSteers();
+            runningThread = null;
+        }
+    }
+
+    private AgentRunResult runPendingTurnLoop() {
         long totalInputTokens = 0;
         long totalOutputTokens = 0;
-        String lastText = "";
+        StringBuilder lastText = new StringBuilder();
 
         for (int turn = 1; turn <= config.maxTurns(); turn++) {
+            if (cancelRequested) {
+                throw new CancelledException();
+            }
+            appendSteers(drainSteers());
             events.onModelRequest(turn, history.size());
             ModelResponse response;
             try {
@@ -139,6 +193,11 @@ public final class AgentSession implements SessionControl {
                         ),
                         streamListener()
                 );
+            } catch (RuntimeException failure) {
+                if (cancelRequested) {
+                    throw new CancelledException();
+                }
+                throw failure;
             } finally {
                 events.onAssistantTextComplete();
             }
@@ -148,14 +207,20 @@ public final class AgentSession implements SessionControl {
 
             for (ContentBlock block : response.content()) {
                 if (block instanceof TextBlock text && !text.text().isEmpty()) {
-                    lastText = lastText + text.text();
+                    lastText.append(text.text());
                 }
             }
 
             List<ToolCallBlock> toolCalls = response.toolCalls();
             if (toolCalls.isEmpty()) {
+                List<SteeringPrompt> steers = drainSteersOrCloseIntake();
+                if (!steers.isEmpty()) {
+                    appendSteers(steers);
+                    lastText.setLength(0);
+                    continue;
+                }
                 return new AgentRunResult(
-                        lastText,
+                        lastText.toString(),
                         response.stopReason(),
                         turn,
                         new TokenUsage(totalInputTokens, totalOutputTokens)
@@ -167,12 +232,14 @@ public final class AgentSession implements SessionControl {
                 results.add(executeTool(call));
             }
             appendMessage(ChatMessage.toolResults(results));
-            lastText = "";
+            appendSteers(drainSteers());
+            lastText.setLength(0);
         }
 
+        closeSteeringIntake();
         events.onStatus("Stopped after reaching the configured maximum number of turns.");
         return new AgentRunResult(
-                lastText,
+                lastText.toString(),
                 StopReason.MAX_TURNS,
                 config.maxTurns(),
                 new TokenUsage(totalInputTokens, totalOutputTokens)
@@ -236,6 +303,10 @@ public final class AgentSession implements SessionControl {
         reasoningEffort = Objects.requireNonNull(effort, "effort");
     }
 
+    public void switchPermissionPolicy(PermissionPolicy policy) {
+        permissionPolicy = Objects.requireNonNull(policy, "policy");
+    }
+
     @Override
     public int messageCount() {
         return history.size();
@@ -246,6 +317,44 @@ public final class AgentSession implements SessionControl {
         return !history.isEmpty() && history.get(history.size() - 1).role() == Role.USER;
     }
 
+    /**
+     * Cooperatively request cancellation of the currently running turn. The
+     * agent loop checks the flag between turns and interrupts the in-flight
+     * model request; a {@link CancelledException} is thrown from
+     * {@link #submit(String)} or {@link #retry()} once observed.
+     */
+    public void cancel() {
+        cancelRequested = true;
+        Thread thread = runningThread;
+        if (thread != null) {
+            thread.interrupt();
+        }
+    }
+
+    /**
+     * Offers a correction to the currently running turn.
+     *
+     * <p>The text is not appended from the caller thread. The agent's single
+     * run loop drains the inbox after a complete assistant/tool boundary, which
+     * keeps provider message ordering valid. Returning {@code false} means the
+     * terminal boundary has already closed; callers should enqueue a future
+     * turn instead.</p>
+     */
+    public boolean offerSteer(SteeringPrompt prompt) {
+        Objects.requireNonNull(prompt, "prompt");
+        synchronized (steeringLock) {
+            if (!acceptingSteers || cancelRequested) {
+                return false;
+            }
+            steeringInbox.addLast(prompt);
+            return true;
+        }
+    }
+
+    public boolean isCancelled() {
+        return cancelRequested;
+    }
+
     public List<ChatMessage> history() {
         return List.copyOf(history);
     }
@@ -253,6 +362,58 @@ public final class AgentSession implements SessionControl {
     private void appendMessage(ChatMessage message) {
         sessionJournal.appendMessage(message);
         history.add(message);
+    }
+
+    private List<SteeringPrompt> drainSteers() {
+        synchronized (steeringLock) {
+            return drainSteersLocked();
+        }
+    }
+
+    /** Atomically drains corrections or closes the race window before return. */
+    private List<SteeringPrompt> drainSteersOrCloseIntake() {
+        synchronized (steeringLock) {
+            if (steeringInbox.isEmpty()) {
+                acceptingSteers = false;
+                return List.of();
+            }
+            return drainSteersLocked();
+        }
+    }
+
+    private List<SteeringPrompt> drainSteersLocked() {
+        if (steeringInbox.isEmpty()) {
+            return List.of();
+        }
+        List<SteeringPrompt> drained = new ArrayList<>(steeringInbox);
+        steeringInbox.clear();
+        return drained;
+    }
+
+    private void appendSteers(List<SteeringPrompt> prompts) {
+        for (SteeringPrompt prompt : prompts) {
+            appendMessage(ChatMessage.userText(prompt.text()));
+            events.onSteerApplied(prompt);
+        }
+    }
+
+    private void closeSteeringIntake() {
+        synchronized (steeringLock) {
+            acceptingSteers = false;
+        }
+    }
+
+    /**
+     * A failure or cancellation must not silently lose an already acknowledged
+     * steer. Persist it as pending user context so Retry can continue safely.
+     */
+    private void persistUnappliedSteers() {
+        List<SteeringPrompt> pending;
+        synchronized (steeringLock) {
+            acceptingSteers = false;
+            pending = drainSteersLocked();
+        }
+        appendSteers(pending);
     }
 
     private ToolResultBlock executeTool(ToolCallBlock call) {

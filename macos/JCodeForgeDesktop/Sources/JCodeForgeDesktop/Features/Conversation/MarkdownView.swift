@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import os.signpost
+import ConversationCore
 
 /// Comfortable Markdown renderer for the conversation area. Inline formatting
 /// (bold, italic, code, links) is delegated to Foundation's
@@ -231,64 +232,8 @@ struct MarkdownView: View {
     }
 
     nonisolated private static func inline(_ string: String) -> AttributedString {
-        let source = tolerantInlineSource(string)
+        let source = MarkdownPresentationSanitizer.tolerantInlineSource(string)
         return (try? AttributedString(markdown: source)) ?? AttributedString(source)
-    }
-
-    /// Model output is occasionally one token away from valid CommonMark while
-    /// streaming, or includes whitespace just inside a closing emphasis marker.
-    /// Normalize those presentation-only cases without changing the canonical
-    /// transcript. An unmatched marker is hidden until its closing token arrives.
-    nonisolated private static func tolerantInlineSource(_ string: String) -> String {
-        var result = normalizePairs(in: string, delimiter: "**", trimsInteriorWhitespace: true)
-        result = normalizePairs(in: result, delimiter: "__", trimsInteriorWhitespace: true)
-        result = normalizePairs(in: result, delimiter: "~~", trimsInteriorWhitespace: true)
-        result = normalizePairs(in: result, delimiter: "`", trimsInteriorWhitespace: false)
-        return result
-    }
-
-    nonisolated private static func normalizePairs(
-        in source: String,
-        delimiter: String,
-        trimsInteriorWhitespace: Bool
-    ) -> String {
-        var remainder = source[...]
-        var result = ""
-
-        while let opening = remainder.range(of: delimiter) {
-            result.append(contentsOf: remainder[..<opening.lowerBound])
-            let afterOpening = remainder[opening.upperBound...]
-            guard let closing = afterOpening.range(of: delimiter) else {
-                // Keep the content, not the unfinished presentation token.
-                result.append(contentsOf: afterOpening)
-                return result
-            }
-
-            let content = String(afterOpening[..<closing.lowerBound])
-            if trimsInteriorWhitespace {
-                let leading = content.prefix(while: \Character.isWhitespace)
-                let afterLeading = content.dropFirst(leading.count)
-                let trailing = afterLeading.reversed().prefix(while: \Character.isWhitespace).reversed()
-                let core = afterLeading.dropLast(trailing.count)
-                if core.isEmpty {
-                    result.append(contentsOf: content)
-                } else {
-                    result.append(contentsOf: leading)
-                    result.append(delimiter)
-                    result.append(contentsOf: core)
-                    result.append(delimiter)
-                    result.append(contentsOf: trailing)
-                }
-            } else {
-                result.append(delimiter)
-                result.append(contentsOf: content)
-                result.append(delimiter)
-            }
-            remainder = afterOpening[closing.upperBound...]
-        }
-
-        result.append(contentsOf: remainder)
-        return result
     }
 
     nonisolated private static func fallbackAttributed(_ source: String) -> AttributedString {

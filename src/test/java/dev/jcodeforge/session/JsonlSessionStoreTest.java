@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -108,6 +109,58 @@ class JsonlSessionStoreTest {
 
         try (StoredSession resumed = store.resume(sessionId)) {
             assertEquals(List.of(ChatMessage.userText("keep me")), resumed.state().history());
+        }
+    }
+
+    @Test
+    void roundTripsQueuedPromptEditsOrderAndRemovalWithoutAddingChatHistory() {
+        JsonlSessionStore store = store();
+        String sessionId;
+        QueuedPrompt first = new QueuedPrompt(
+                "queue-1",
+                "run tests",
+                Instant.parse("2026-08-01T01:00:00Z")
+        );
+        QueuedPrompt second = new QueuedPrompt(
+                "queue-2",
+                "write docs",
+                Instant.parse("2026-08-01T01:01:00Z")
+        );
+
+        try (StoredSession created = store.start("anthropic", "model-a")) {
+            sessionId = created.state().id();
+            created.journal().queuedPromptAdded(first);
+            created.journal().queuedPromptAdded(second);
+            created.journal().queuedPromptUpdated(first.withText("run all tests"));
+            created.journal().queuedPromptsReordered(List.of("queue-2", "queue-1"));
+            created.journal().queuedPromptRemoved("queue-2");
+        }
+
+        try (StoredSession resumed = store.resume(sessionId)) {
+            assertEquals(List.of(first.withText("run all tests")), resumed.state().queuedPrompts());
+            assertTrue(resumed.state().history().isEmpty());
+        }
+    }
+
+    @Test
+    void startingAQueuedPromptAtomicallyMovesItIntoConversationHistory() {
+        JsonlSessionStore store = store();
+        String sessionId;
+        QueuedPrompt prompt = new QueuedPrompt(
+                "queue-start",
+                "continue with tests",
+                Instant.parse("2026-08-01T02:00:00Z")
+        );
+
+        try (StoredSession created = store.start("anthropic", "model-a")) {
+            sessionId = created.state().id();
+            created.journal().queuedPromptAdded(prompt);
+            created.journal().queuedPromptStarted(prompt);
+        }
+
+        try (StoredSession resumed = store.resume(sessionId)) {
+            assertTrue(resumed.state().queuedPrompts().isEmpty());
+            assertEquals(List.of(ChatMessage.userText("continue with tests")), resumed.state().history());
         }
     }
 
@@ -216,6 +269,26 @@ class JsonlSessionStoreTest {
             );
             assertTrue(failure.getMessage().contains("already open"));
         }
+    }
+
+    @Test
+    void deleteRejectsTraversalAndAnOpenTranscriptThenSucceedsAfterClose() {
+        JsonlSessionStore store = store();
+        assertThrows(SessionStoreException.class, () -> store.delete("../outside"));
+
+        StoredSession created = store.start("anthropic", "model-a");
+        String sessionId = created.state().id();
+        Path transcript = created.state().transcript();
+        SessionStoreException locked = assertThrows(
+                SessionStoreException.class,
+                () -> store.delete(sessionId)
+        );
+        assertTrue(locked.getMessage().contains("already open"));
+        assertTrue(Files.isRegularFile(transcript));
+
+        created.close();
+        assertTrue(store.delete(sessionId));
+        assertTrue(Files.notExists(transcript));
     }
 
     @Test

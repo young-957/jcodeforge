@@ -131,4 +131,9 @@ public record AnthropicConfig(
         }
         return null;
     }
+
+    @Override
+    public String toString() {
+        return "AnthropicConfig[baseUri=" + baseUri + ", authMode=" + authMode + ", credential=***]";
+    }
 }

@@ -14,7 +14,8 @@ public record SessionState(
         Path transcript,
         String provider,
         String model,
-        List<ChatMessage> history
+        List<ChatMessage> history,
+        List<QueuedPrompt> queuedPrompts
 ) {
     public SessionState {
         Objects.requireNonNull(id, "id");
@@ -24,5 +25,6 @@ public record SessionState(
         Objects.requireNonNull(provider, "provider");
         Objects.requireNonNull(model, "model");
         history = List.copyOf(Objects.requireNonNull(history, "history"));
+        queuedPrompts = List.copyOf(Objects.requireNonNull(queuedPrompts, "queuedPrompts"));
     }
 }

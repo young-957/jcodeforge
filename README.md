@@ -12,6 +12,8 @@ JCodeForge 是一个用 Java 从零实现的终端 coding-agent。项目目标�
 - CommonMark/GFM 回答解析与终端 ANSI 渲染，非交互输出自动回退为干净文本
 - 瞬时网络错误自动重试，以及不会重复追加输入的 `/retry`
 - 追加式 JSONL 会话记录与崩溃安全恢复
+- macOS Composer 2.0：运行中 Steer、持久 Queue、队列编辑与恢复
+- 工作区 `@` 文件补全、拖放引用和 `/` 命令发现
 - Anthropic Messages API 与 OpenAI-compatible Chat Completions 适配器
 - Anthropic `thinking` / `redacted_thinking` 内容块的透明保留与回传
 - `read_file`、`glob`、`grep`、`edit_file`、`write_file`、`bash` 基础工具
@@ -236,6 +238,9 @@ Anthropic 与 OpenAI-compatible 之间的切换仍需重新启动并指定 `--pr
 ## 设计资料
 
 - [架构说明](docs/architecture.md)
+- [Composer 2.0、Steer 与 Queue 后端实现说明](docs/composer-steer-queue-backend.md)
+- [macOS Desktop 功能与 UI 设计](docs/macos-desktop-design.md)
+- [对话渲染与流式展示方案](docs/messageShow.md)
 - [公开资料研究记录](docs/research-notes.md)
 
 ## 项目原则

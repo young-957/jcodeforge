@@ -6,7 +6,7 @@ public enum AnthropicAuthMode {
     X_API_KEY,
     BEARER;
 
-    static AnthropicAuthMode parse(String value) {
+    public static AnthropicAuthMode parse(String value) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Anthropic auth mode must not be blank");
         }
