@@ -14,3 +14,12 @@ target/
 .swiftpm/
 DerivedData/
 macos/JCodeForgeDesktop/build/
+
+# Reasonix working files (reference clone + config)
+.reasonix/
+.reasonix-ref/
+reasonix.toml
+
+# Ad-hoc OCR / screenshot scratch files
+.ocr_*
+.screen_*.png

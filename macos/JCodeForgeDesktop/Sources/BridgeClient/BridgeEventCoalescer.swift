@@ -23,8 +23,8 @@ public enum BridgeEventCoalescer {
         // main thread (98%+ CPU on long replies). At 100 ms the same work
         // happens 3x less often; at typical LLM speeds (~150 chars/s) each
         // frame still adds ~15 chars, which reads as continuous text.
-        interval: Duration = .milliseconds(100),
-        maxCharacters: Int = 4_096
+        interval: Duration = .milliseconds(150),
+        maxCharacters: Int = 8_192
     ) -> AsyncStream<BridgeEnvelope> {
         AsyncStream { continuation in
             let state = State(

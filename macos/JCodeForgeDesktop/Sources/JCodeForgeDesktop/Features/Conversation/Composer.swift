@@ -379,7 +379,9 @@ private struct PendingSteersPanel: View {
             .font(.caption.weight(.semibold))
             ForEach(prompts) { prompt in
                 HStack(spacing: 7) {
-                    ProgressView().controlSize(.mini)
+                    Image(systemName: "clock")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                     Text(prompt.text).font(.caption).lineLimit(2)
                 }
             }

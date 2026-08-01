@@ -45,7 +45,12 @@ struct ToolCard: View {
                             .foregroundStyle(completed.success ? .green : .red)
                             .font(.caption2)
                     } else {
-                        ProgressView().controlSize(.mini)
+                        // Static while running: an indeterminate spinner
+                        // animates every frame, keeping the window layout
+                        // busy for the whole tool duration.
+                        Image(systemName: "gearshape.2.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                     }
                     Button { expanded.toggle() } label: {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")

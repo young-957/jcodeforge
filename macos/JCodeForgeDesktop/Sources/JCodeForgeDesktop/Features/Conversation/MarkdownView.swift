@@ -49,9 +49,10 @@ struct MarkdownView: View {
                 // Do not parse Markdown in `body`. A compact native progress
                 // placeholder avoids exposing raw source while the actor-backed
                 // cache parses this immutable segment away from MainActor.
-                ProgressView()
+                Image(systemName: "ellipsis")
                     .controlSize(.mini)
                     .frame(minHeight: fontSize + lineSpacing)
+                    .foregroundStyle(.tertiary)
                     .accessibilityLabel("Rendering response")
             }
         }

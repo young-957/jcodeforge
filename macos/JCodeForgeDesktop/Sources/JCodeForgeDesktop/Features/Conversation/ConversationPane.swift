@@ -144,6 +144,7 @@ private struct ModernConversationTimeline: View {
     @State private var pendingHistoryAnchor: UUID?
     @State private var renderLimit = timelineInitialRenderLimit
     @State private var lastAutoScrollAt: TimeInterval = 0
+    @State private var lastNearBottomDistance: CGFloat = .infinity
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -153,9 +154,20 @@ private struct ModernConversationTimeline: View {
                         revealEarlierHistory()
                     }
                 }
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentSize.height - geometry.visibleRect.maxY < 120
-                } action: { _, nearBottom in
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentSize.height - geometry.visibleRect.maxY
+                } action: { _, distance in
+                    // Debounce geometry callbacks: tiny layout jitter around
+                    // the 120pt threshold would otherwise flip the @State on
+                    // every callback and re-invalidate the timeline each frame
+                    // (the layout-storm loop measured at ~98% CPU streaming).
+                    // Only act when the bottom distance actually moved by more
+                    // than 10pt, or while the user is dragging/decaying.
+                    let nearBottom = distance < 120
+                    guard isUserScrolling || abs(distance - lastNearBottomDistance) > 10 else {
+                        return
+                    }
+                    lastNearBottomDistance = distance
                     isNearBottom = nearBottom
                     if nearBottom {
                         followOutput = true
@@ -651,7 +663,14 @@ private struct ThinkingDisclosure: View {
                     Label(state.tr("Thinking"), systemImage: "brain.head.profile")
                         .font(.caption)
                     if document.isStreaming {
-                        ProgressView().controlSize(.mini)
+                        // Static indicator: an indeterminate ProgressView
+                        // animates every frame; while a long reasoning stream
+                        // is visible that animation drives a CA transaction +
+                        // window layout per frame (measured layout-storm
+                        // source at ~98% CPU while streaming).
+                        Image(systemName: "ellipsis")
+                            .font(.caption2)
+                            .accessibilityLabel(state.tr("Thinking\u{2026}"))
                     }
                     Spacer(minLength: 0)
                 }
