@@ -9,6 +9,7 @@ import ConversationCore
 /// with native SwiftUI. Generous line spacing, soft code blocks, and a capped
 /// reading width give it a prose feel rather than a text-editor look (design §5.3).
 struct MarkdownView: View {
+    @Environment(AppState.self) private var state
     let sourceID: UUID
     let sourceVersion: UInt64
     let text: String
@@ -33,8 +34,14 @@ struct MarkdownView: View {
     var body: some View {
         Group {
             if let blocks {
+                let (textBlocks, specialBlocks) = Self.partition(blocks)
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(blocks) { parsed in
+                    if !textBlocks.isEmpty {
+                        // One TextKit surface for the copyable prose: drag-select
+                        // across lines, Cmd+A within the message, copy intact.
+                        MessageTextView(blocks: textBlocks, fontSize: fontSize)
+                    }
+                    ForEach(specialBlocks) { parsed in
                         render(parsed.block)
                     }
                 }
@@ -59,6 +66,39 @@ struct MarkdownView: View {
             guard !Task.isCancelled else { return }
             blocks = parsed
         }
+    }
+
+    /// Splits parsed blocks into copyable prose (rendered as one TextKit
+    /// surface) and special blocks (code/table, rendered natively with their
+    /// own copy affordances).
+    nonisolated private static func partition(
+        _ blocks: [ParsedBlock]
+    ) -> ([MessageTextView.MessageTextBlock], [ParsedBlock]) {
+        var text: [MessageTextView.MessageTextBlock] = []
+        var special: [ParsedBlock] = []
+        for parsed in blocks {
+            switch parsed.block {
+            case .paragraph(let attributed):
+                text.append(.paragraph(String(attributed.characters)))
+            case .heading(let level, let attributed):
+                text.append(.heading(level: level, text: String(attributed.characters)))
+            case .list(let ordered, let items):
+                for (index, item) in items.enumerated() {
+                    text.append(.listItem(
+                        String(item.characters),
+                        ordered: ordered,
+                        number: index + 1
+                    ))
+                }
+            case .quote(let attributed):
+                text.append(.quote(String(attributed.characters)))
+            case .rule:
+                text.append(.separator)
+            case .code, .table:
+                special.append(parsed)
+            }
+        }
+        return (text, special)
     }
 
     // MARK: - Block model
@@ -188,25 +228,40 @@ struct MarkdownView: View {
                 }
             }
         case .table(let headers, let rows):
-            ScrollView(.horizontal, showsIndicators: false) {
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
-                    GridRow {
-                        ForEach(headers.indices, id: \.self) { column in
-                            inlineText(headers[column])
-                                .fontWeight(.semibold)
-                                .gridColumnAlignment(.leading)
-                        }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(Self.tableToMarkdown(headers: headers, rows: rows), forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc").font(.caption2).foregroundStyle(.tertiary)
                     }
-                    Divider().gridCellColumns(max(1, headers.count))
-                    ForEach(rows.indices, id: \.self) { row in
+                    .buttonStyle(.plain)
+                    .help(state.tr("Copy table"))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                         GridRow {
                             ForEach(headers.indices, id: \.self) { column in
-                                inlineText(rows[row][column])
+                                inlineText(headers[column])
+                                    .fontWeight(.semibold)
+                                    .gridColumnAlignment(.leading)
+                            }
+                        }
+                        Divider().gridCellColumns(max(1, headers.count))
+                        ForEach(rows.indices, id: \.self) { row in
+                            GridRow {
+                                ForEach(headers.indices, id: \.self) { column in
+                                    inlineText(rows[row][column])
+                                }
                             }
                         }
                     }
+                    .padding(10)
                 }
-                .padding(10)
             }
             .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.5)))
@@ -228,6 +283,26 @@ struct MarkdownView: View {
         Text(attributed)
             .font(bodyFont)
             .lineSpacing(lineSpacing)
+    }
+
+    /// Rebuilds the table as Markdown so copying preserves the column layout.
+    nonisolated private static func tableToMarkdown(
+        headers: [AttributedString],
+        rows: [[AttributedString]]
+    ) -> String {
+        func cell(_ attributed: AttributedString) -> String {
+            let text = String(attributed.characters)
+            return text.replacingOccurrences(of: "|", with: "\\|")
+        }
+        let headerLine = "| " + headers.map(cell).joined(separator: " | ") + " |"
+        let separator = "| " + headers.map { _ in "---" }.joined(separator: " | ") + " |"
+        let rowLines = rows.map { row in
+            let padded = (0..<headers.count).map { index in
+                index < row.count ? cell(row[index]) : ""
+            }
+            return "| " + padded.joined(separator: " | ") + " |"
+        }
+        return ([headerLine, separator] + rowLines).joined(separator: "\n")
     }
 
     nonisolated private static func inline(_ string: String) -> AttributedString {

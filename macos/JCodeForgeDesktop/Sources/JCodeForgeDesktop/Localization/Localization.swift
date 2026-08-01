@@ -92,6 +92,9 @@ enum L10n {
         "Arguments": "参数",
         "Output": "输出",
         "Copy output": "复制输出",
+        "Reply to selection": "回复所选内容",
+        "Copy table": "复制表格",
+        "Copy arguments": "复制参数",
         "%@ completed": "%@ 已完成",
 
         // Permission card

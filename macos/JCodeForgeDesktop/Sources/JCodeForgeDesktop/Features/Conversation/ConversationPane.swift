@@ -404,35 +404,96 @@ struct ConversationItemView: View {
     @Bindable var vm: SessionViewModel
 
     var body: some View {
-        switch item.kind {
-        case .user(let text):
-            HStack {
-                Spacer(minLength: 40)
-                Text(text)
-                    .padding(10)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    .frame(maxWidth: 460, alignment: .trailing)
-                    .textSelection(.enabled)
+        Group {
+            switch item.kind {
+            case .user(let text):
+                HStack {
+                    Spacer(minLength: 40)
+                    Text(text)
+                        .padding(10)
+                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                        .frame(maxWidth: 460, alignment: .trailing)
+                        .textSelection(.enabled)
+                }
+                .accessibilityLabel(state.tr("You") + ": \(text)")
+            case .assistant(let document):
+                AssistantMessageView(document: document, fontSize: state.settings.fontSize)
+                    .accessibilityElement(children: .contain)
+            case .thinking(let document):
+                ThinkingDisclosure(document: document)
+            case .tool(let toolState):
+                ToolCard(toolState: toolState)
+            case .permission(let payload, let resolved):
+                PermissionCard(payload: payload, resolved: resolved) { response in
+                    vm.respond(permissionId: payload.permissionId, response)
+                }
+            case .systemNotice(let text):
+                Label(text, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .errorNotice(let text):
+                ErrorNoticeView(text: text)
             }
-            .accessibilityLabel(state.tr("You") + ": \(text)")
-        case .assistant(let document):
-            AssistantMessageView(document: document, fontSize: state.settings.fontSize)
-                .accessibilityElement(children: .contain)
-        case .thinking(let document):
-            ThinkingDisclosure(document: document)
-        case .tool(let toolState):
-            ToolCard(toolState: toolState)
-        case .permission(let payload, let resolved):
-            PermissionCard(payload: payload, resolved: resolved) { response in
-                vm.respond(permissionId: payload.permissionId, response)
-            }
-        case .systemNotice(let text):
-            Label(text, systemImage: "info.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .errorNotice(let text):
-            ErrorNoticeView(text: text)
         }
+        .contextMenu { contextMenuItems }
+    }
+
+    @ViewBuilder
+    private var contextMenuItems: some View {
+        let selection = Self.selectedTextFromFirstResponder()
+        if let selection, !selection.isEmpty {
+            Button {
+                vm.quoteReply(selection)
+                state.requestFocus(.conversation)
+            } label: {
+                Label(state.tr("Reply to selection"), systemImage: "arrow.uturn.left.circle")
+            }
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(selection, forType: .string)
+            } label: {
+                Label(state.tr("Copy"), systemImage: "doc.on.doc")
+            }
+            Divider()
+        }
+        Button {
+            copyMessageText()
+        } label: {
+            Label(state.tr("Copy"), systemImage: "doc.on.doc")
+        }
+    }
+
+    /// Reads the currently selected text from the first responder. SwiftUI's
+    /// text-selection overlay is an NSTextView; when the user drags a selection
+    /// it becomes the first responder, so a right-click can grab its range.
+    private static func selectedTextFromFirstResponder() -> String? {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else {
+            return nil
+        }
+        let range = editor.selectedRange()
+        guard range.location != NSNotFound, range.length > 0,
+              range.location + range.length <= editor.string.utf16.count else {
+            return nil
+        }
+        return (editor.string as NSString).substring(with: range)
+    }
+
+    private func copyMessageText() {
+        let text: String
+        switch item.kind {
+        case .user(let t), .systemNotice(let t), .errorNotice(let t):
+            text = t
+        case .assistant(let document):
+            text = document.rawText
+        case .thinking(let document):
+            text = document.rawText
+        case .tool(let toolState):
+            text = toolState.started.description
+        case .permission(let payload, _):
+            text = payload.description
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -483,8 +544,16 @@ private struct StableMarkdownSegments: View, Equatable, Sendable {
         }
     }
 
+    /// Segments are append-only (promotion / final commit never mutate an
+    /// existing segment), so identity is fully determined by count plus the
+    /// first/last segment IDs — no O(total text) string comparison per flush.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.segments == rhs.segments && lhs.fontSize == rhs.fontSize
+        guard lhs.fontSize == rhs.fontSize,
+              lhs.segments.count == rhs.segments.count else {
+            return false
+        }
+        return lhs.segments.first?.id == rhs.segments.first?.id
+            && lhs.segments.last?.id == rhs.segments.last?.id
     }
 }
 
@@ -598,7 +667,18 @@ private struct ThinkingDisclosure: View {
                         Text(segment.text)
                     }
                     if !document.tail.isEmpty {
-                        Text(document.tail)
+                        // The mutable tail renders through the TextKit
+                        // incremental path (plain style: raw text, no markdown
+                        // sanitizing) so a long reasoning stream appends in
+                        // place instead of rebuilding SwiftUI Text each flush.
+                        NativeStreamingTextView(
+                            source: document.tail,
+                            sourceRevision: document.revision,
+                            latestDelta: document.latestDelta,
+                            fontSize: 11,
+                            style: .plain
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .font(.caption)

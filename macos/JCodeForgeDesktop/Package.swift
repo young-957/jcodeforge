@@ -35,6 +35,11 @@ let package = Package(
             dependencies: ["BridgeClient", "ConversationCore"],
             path: "Sources/BridgeSmokeCheck"
         ),
+        .executableTarget(
+            name: "RenderPerfBench",
+            dependencies: ["JCodeForgeDesktop", "ConversationCore"],
+            path: "Sources/RenderPerfBench"
+        ),
         .testTarget(
             name: "BridgeClientTests",
             dependencies: ["BridgeClient"],

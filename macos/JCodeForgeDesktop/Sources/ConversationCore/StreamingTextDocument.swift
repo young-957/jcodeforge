@@ -23,6 +23,8 @@ public final class StreamingTextDocument: @unchecked Sendable {
     public private(set) var isStreaming: Bool
     public private(set) var revision: UInt64 = 0
     @ObservationIgnored public private(set) var sourceUTF8Count: Int
+    /// The last already-coalesced provider delta, for incremental renderers.
+    @ObservationIgnored public private(set) var latestDelta: String
     @ObservationIgnored private var tailBytes: Int
 
     public init(text: String = "", streaming: Bool = true) {
@@ -30,6 +32,7 @@ public final class StreamingTextDocument: @unchecked Sendable {
         tailBytes = text.utf8.count
         sourceUTF8Count = tailBytes
         isStreaming = streaming
+        latestDelta = text
         if streaming {
             promoteTailIfNeeded()
         } else {
@@ -41,6 +44,7 @@ public final class StreamingTextDocument: @unchecked Sendable {
         guard !delta.isEmpty else { return }
         isStreaming = true
         tail.append(delta)
+        latestDelta = delta
         let deltaBytes = delta.utf8.count
         tailBytes += deltaBytes
         sourceUTF8Count += deltaBytes
@@ -52,6 +56,7 @@ public final class StreamingTextDocument: @unchecked Sendable {
         guard isStreaming || !tail.isEmpty else { return }
         commitTail()
         isStreaming = false
+        latestDelta = ""
         revision &+= 1
     }
 

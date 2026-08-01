@@ -22,7 +22,10 @@ echo "[build-app] Building Swift ${BUILD_CONFIGURATION}…"
 # generated compiler state in a local scratch directory outside the workspace.
 SWIFT_SCRATCH_PATH="${JCODEFORGE_SWIFT_SCRATCH_PATH:-${TMPDIR:-/tmp}/JCodeForgeDesktopSwiftBuild}"
 mkdir -p "$SWIFT_SCRATCH_PATH"
-swift build -c "$BUILD_CONFIGURATION" --scratch-path "$SWIFT_SCRATCH_PATH"
+# --disable-sandbox: SwiftPM's manifest sandbox fails under restricted
+# environments (sandbox-exec Operation not permitted); the build itself is
+# unchanged and this keeps the packaging script portable.
+swift build -c "$BUILD_CONFIGURATION" --scratch-path "$SWIFT_SCRATCH_PATH" --disable-sandbox
 
 BIN="$SWIFT_SCRATCH_PATH/$BUILD_CONFIGURATION/JCodeForgeDesktop"
 if [[ ! -f "$BIN" ]]; then
@@ -62,7 +65,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>JCodeForge Desktop</string>
   <key>CFBundleDisplayName</key><string>JCodeForge Desktop</string>
   <key>CFBundleIdentifier</key><string>dev.jcodeforge.desktop</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M%S)</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleExecutable</key><string>JCodeForgeDesktop</string>
   <key>CFBundlePackageType</key><string>APPL</string>

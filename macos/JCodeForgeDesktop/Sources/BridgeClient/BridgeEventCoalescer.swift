@@ -14,12 +14,17 @@ private let coalescerSignposter = OSSignposter(
 public enum BridgeEventCoalescer {
     public static func stream(
         _ source: AsyncStream<BridgeEnvelope>,
-        // 32 ms matches the ~30 fps render cap Claude Code uses for streaming
-        // text: fast enough to feel continuous, slow enough to leave the main
-        // thread room for input events. Each flush appends incrementally to the
-        // live TextKit storage, so the per-snapshot layout cost is bounded.
-        interval: Duration = .milliseconds(32),
-        maxCharacters: Int = 2_048
+        // 100 ms caps UI updates at ~10 Hz. Each flush still appends
+        // incrementally to the live TextKit storage (O(delta)), but every
+        // snapshot also re-lays-out the timeline and re-solves the window's
+        // AutoLayout constraints — the dominant main-thread cost while
+        // streaming. The previous 32 ms window (~30 Hz) made that layout
+        // storm track the Java flush cadence almost 1:1 and saturated the
+        // main thread (98%+ CPU on long replies). At 100 ms the same work
+        // happens 3x less often; at typical LLM speeds (~150 chars/s) each
+        // frame still adds ~15 chars, which reads as continuous text.
+        interval: Duration = .milliseconds(100),
+        maxCharacters: Int = 4_096
     ) -> AsyncStream<BridgeEnvelope> {
         AsyncStream { continuation in
             let state = State(

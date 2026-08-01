@@ -408,8 +408,22 @@ final class SessionViewModel {
         }
     }
 
-    func changeModel(_ model: String) {
-        selectedModel = model
+    /// Quotes a selected message region into the composer for a reply.
+    func quoteReply(_ selection: String) {
+        let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let quoted = trimmed
+            .components(separatedBy: .newlines)
+            .map { "> \($0)" }
+            .joined(separator: "\n")
+        if inputText.isEmpty {
+            inputText = quoted + "\n\n"
+        } else {
+            inputText = inputText.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + quoted + "\n\n"
+        }
+    }
+
+    func changeModel(_ model: String) {        selectedModel = model
         performOperation { viewModel in
             try? await viewModel.bridge.selectModel(viewModel.sessionId, model)
         }

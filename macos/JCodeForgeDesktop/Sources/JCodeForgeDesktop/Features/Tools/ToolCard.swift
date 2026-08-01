@@ -2,8 +2,10 @@ import SwiftUI
 import BridgeClient
 
 /// A compact, de-emphasized tool-call row - one per call, transitioning from
-/// running to completed. Smaller type and a tinted left rule set it apart from
-/// the conversation body, matching the Claude Desktop treatment (design §5.5).
+/// running to completed. Small secondary text keeps the tool call as a subtle
+/// supplement to the conversation flow instead of a full-width block. Click to
+/// expand and see arguments/output. The collapsed row is interactive: copy the
+/// output or expand without leaving the conversation.
 struct ToolCard: View {
     @Environment(AppState.self) private var state
     let toolState: ToolCallState
@@ -56,18 +58,39 @@ struct ToolCard: View {
                 if expanded {
                     Divider()
                     if !started.input.isEmpty {
-                        Text(state.tr("Arguments"))
-                            .font(.caption2).foregroundStyle(.tertiary)
+                        HStack {
+                            Text(state.tr("Arguments"))
+                                .font(.caption2).foregroundStyle(.tertiary)
+                            Spacer()
+                            Button(state.tr("Copy arguments")) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(pretty(started.input), forType: .string)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        }
                         Text(pretty(started.input))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6)
                             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
+                            .textSelection(.enabled)
                     }
                     if let completed, !completed.output.isEmpty {
-                        Text(state.tr("Output"))
-                            .font(.caption2).foregroundStyle(.tertiary)
+                        HStack {
+                            Text(state.tr("Output"))
+                                .font(.caption2).foregroundStyle(.tertiary)
+                            Spacer()
+                            Button(state.tr("Copy output")) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(completed.output, forType: .string)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        }
                         ScrollView(.horizontal, showsIndicators: false) {
                             Text(completed.output)
                                 .font(.system(size: 11, design: .monospaced))
@@ -75,23 +98,20 @@ struct ToolCard: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(6)
                                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
+                                .textSelection(.enabled)
                         }
                         if completed.truncated {
                             Text(state.tr("Output") + "…")
                                 .font(.caption2).foregroundStyle(.tertiary)
                         }
-                        Button(state.tr("Copy output")) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(completed.output, forType: .string)
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption2)
                     }
                 }
             }
         }
         .padding(.vertical, 2)
         .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { expanded.toggle() }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel)
     }

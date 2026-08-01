@@ -16,6 +16,9 @@ struct NativeStreamingTextView: NSViewRepresentable {
     enum Style: Equatable {
         case prose
         case code
+        /// Raw incremental text (thinking/reasoning): no markdown sanitizing,
+        /// system font, appended in place like code.
+        case plain
     }
 
     let source: String
@@ -73,6 +76,8 @@ extension NativeStreamingTextView {
         private var lastVisibleContentStartUTF8Offset = 0
         private var lastFontSize: CGFloat?
         private var lastStyle: Style?
+        /// Cross-flush line/fence state for the prose incremental path.
+        private var proseSanitizer = MarkdownPresentationSanitizer.Incremental()
 
         func updateContent(
             source: String,
@@ -85,21 +90,36 @@ extension NativeStreamingTextView {
             guard let storage = textStorage else { return }
             let sourceByteCount = source.utf8.count
 
-            if style == .code,
+            if style != .prose,
                lastStyle == style,
                lastFontSize == fontSize,
                lastVisibleContentStartUTF8Offset == visibleContentStartUTF8Offset,
                lastSourceRevision.map({ sourceRevision == ($0 &+ 1) }) == true,
                !latestDelta.isEmpty {
-                storage.append(Self.codeContent(latestDelta, fontSize: fontSize))
-            } else if style == .code,
+                storage.append(Self.rawContent(latestDelta, fontSize: fontSize, style: style))
+            } else if style != .prose,
                       lastStyle == style,
                       lastFontSize == fontSize,
                       lastVisibleContentStartUTF8Offset == visibleContentStartUTF8Offset,
                       sourceByteCount == lastSourceUTF8Count {
                 // A SwiftUI update unrelated to the source; TextKit already
                 // contains the correct content.
+            } else if style == .prose,
+                      lastStyle == style,
+                      lastFontSize == fontSize,
+                      lastVisibleContentStartUTF8Offset == visibleContentStartUTF8Offset,
+                      lastSourceRevision.map({ sourceRevision == ($0 &+ 1) }) == true,
+                      !latestDelta.isEmpty {
+                // Incremental path: sanitize only the new delta, line by line,
+                // and append to the existing storage. Keeps every flush O(delta)
+                // instead of re-sanitizing/rebuilding the whole tail (which at
+                // 100KB cost ~32ms — an entire 32ms flush window).
+                let sanitized = proseSanitizer.append(latestDelta)
+                if !sanitized.isEmpty {
+                    storage.append(Self.proseContent(sanitized, fontSize: fontSize))
+                }
             } else {
+                proseSanitizer.reset()
                 let visibleSource: String
                 if visibleContentStartUTF8Offset > 0,
                    let start = source.index(atUTF8Offset: visibleContentStartUTF8Offset) {
@@ -115,8 +135,8 @@ extension NativeStreamingTextView {
                         MarkdownPresentationSanitizer.visiblePlainText(visibleSource),
                         fontSize: fontSize
                     )
-                case .code:
-                    rendered = Self.codeContent(visibleSource, fontSize: fontSize)
+                case .code, .plain:
+                    rendered = Self.rawContent(visibleSource, fontSize: fontSize, style: style)
                 }
                 replaceOrAppend(rendered, in: storage)
             }
@@ -155,17 +175,26 @@ extension NativeStreamingTextView {
             }
         }
 
-        private static func codeContent(_ source: String, fontSize: CGFloat) -> NSAttributedString {
+        private static func rawContent(_ source: String, fontSize: CGFloat, style: Style) -> NSAttributedString {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = fontSize * 0.34
+            let font: NSFont
+            switch style {
+            case .code:
+                font = .monospacedSystemFont(
+                    ofSize: max(10, fontSize - 1),
+                    weight: .regular
+                )
+            case .prose, .plain:
+                font = .systemFont(ofSize: fontSize)
+            }
             return NSAttributedString(
                 string: source,
                 attributes: [
-                    .font: NSFont.monospacedSystemFont(
-                        ofSize: max(10, fontSize - 1),
-                        weight: .regular
-                    ),
-                    .foregroundColor: NSColor.labelColor,
+                    .font: font,
+                    .foregroundColor: style == .plain
+                        ? NSColor.secondaryLabelColor
+                        : NSColor.labelColor,
                     .paragraphStyle: paragraph,
                 ]
             )
@@ -322,5 +351,167 @@ struct NativeCodeBlockTextView: NSViewRepresentable {
 
     private static func positiveFiniteMaximum(_ values: CGFloat...) -> CGFloat {
         values.lazy.filter { $0.isFinite && $0 > 0 }.max() ?? 1
+    }
+}
+
+/// TextKit-backed renderer for a completed assistant message's text blocks.
+///
+/// SwiftUI `.textSelection(.enabled)` gives every `Text` its own selection
+/// unit, so cross-line/cross-block selection and drag-starting on whitespace
+/// do not work. One `NSTextView` covering the whole message restores the
+/// native text-selection behavior: drag-select anywhere, copy across lines,
+/// Cmd+A within the message. Code blocks and tables are rendered separately
+/// (they have their own copy affordances).
+struct MessageTextView: NSViewRepresentable {
+    private static let maximumLayoutHeight: CGFloat = 10_000_000
+
+    let blocks: [MessageTextBlock]
+    let fontSize: CGFloat
+
+    func makeNSView(context: Context) -> SelectableTextView {
+        let view = SelectableTextView()
+        view.isEditable = false
+        view.isRichText = true
+        view.drawsBackground = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = true
+        view.allowsUndo = false
+        view.setAccessibilityLabel("Message")
+        return view
+    }
+
+    func updateNSView(_ view: SelectableTextView, context: Context) {
+        let attributed = Self.attributedContent(blocks: blocks, fontSize: fontSize)
+        if view.attributedString() != attributed {
+            view.textStorage?.setAttributedString(attributed)
+            view.contentVersion &+= 1
+            view.invalidateIntrinsicContentSize()
+            view.needsLayout = true
+        }
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: SelectableTextView,
+        context: Context
+    ) -> CGSize? {
+        let width = max(1, min(760, proposal.width ?? 760))
+        return CGSize(width: width, height: nsView.height(fittingWidth: width))
+    }
+
+    /// Builds one continuous NSAttributedString from the text blocks of a
+    /// message. Code blocks and tables are represented by a placeholder line
+    /// so the copyable text stays contiguous (their real rendering is handled
+    /// by the surrounding SwiftUI components).
+    static func attributedContent(
+        blocks: [MessageTextBlock],
+        fontSize: CGFloat
+    ) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for (index, block) in blocks.enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(string: "\n\n"))
+            }
+            switch block {
+            case .paragraph(let text):
+                result.append(Self.paragraph(text, fontSize: fontSize))
+            case .heading(let level, let text):
+                let size = fontSize + [7, 4, 2, 0, 0, 0][max(0, min(5, level - 1))]
+                result.append(Self.styled(text, fontSize: size, bold: true))
+            case .listItem(let text, ordered: let ordered, number: let number):
+                let marker = ordered ? "\(number). " : "• "
+                result.append(Self.styled(marker, fontSize: fontSize))
+                result.append(Self.paragraph(text, fontSize: fontSize))
+            case .quote(let text):
+                result.append(Self.styled("> ", fontSize: fontSize))
+                result.append(Self.paragraph(text, fontSize: fontSize))
+            case .separator:
+                result.append(NSAttributedString(string: "———"))
+            }
+        }
+        return result
+    }
+
+    private static func paragraph(_ text: String, fontSize: CGFloat) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = fontSize * 0.34
+        style.lineBreakMode = .byWordWrapping
+        return NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: fontSize),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: style,
+        ])
+    }
+
+    private static func styled(_ text: String, fontSize: CGFloat, bold: Bool = false) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = fontSize * 0.34
+        style.lineBreakMode = .byWordWrapping
+        let font = bold
+            ? NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+            : NSFont.systemFont(ofSize: fontSize)
+        return NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: style,
+        ])
+    }
+}
+
+extension MessageTextView {
+    /// The text blocks a message's copyable prose reduces to. Code/table
+    /// content is intentionally excluded (rendered natively by SwiftUI).
+    enum MessageTextBlock: Equatable, Sendable {
+        case paragraph(String)
+        case heading(level: Int, text: String)
+        case listItem(String, ordered: Bool, number: Int)
+        case quote(String)
+        case separator
+    }
+
+    final class SelectableTextView: NSTextView {
+        private var lastMeasuredWidth: CGFloat = 0
+        private var lastMeasuredHeight: CGFloat = 0
+        /// Bumped whenever the text storage content is replaced, so the height
+        /// cache below can be reused across scroll/layout passes without any
+        /// TextKit round trip for unchanged rows.
+        var contentVersion: Int = 0
+        private var lastMeasuredVersion = -1
+
+        override var intrinsicContentSize: NSSize {
+            let width = bounds.width > 0 ? bounds.width : max(1, lastMeasuredWidth)
+            return NSSize(width: NSView.noIntrinsicMetric, height: height(fittingWidth: width))
+        }
+
+        func height(fittingWidth width: CGFloat) -> CGFloat {
+            let usableWidth = max(1, width - textContainerInset.width * 2)
+            if contentVersion == lastMeasuredVersion, lastMeasuredWidth == usableWidth {
+                return lastMeasuredHeight
+            }
+            if lastMeasuredWidth != usableWidth {
+                lastMeasuredWidth = usableWidth
+                textContainer?.containerSize = NSSize(
+                    width: usableWidth,
+                    height: MessageTextView.maximumLayoutHeight
+                )
+                layoutManager?.invalidateLayout(
+                    forCharacterRange: NSRange(location: 0, length: textStorage?.length ?? 0),
+                    actualCharacterRange: nil
+                )
+            }
+            guard let textContainer, let layoutManager else {
+                return ceil(font?.boundingRectForFont.height ?? 18)
+            }
+            layoutManager.ensureLayout(for: textContainer)
+            let used = layoutManager.usedRect(for: textContainer)
+            let result = max(1, ceil(used.height + textContainerInset.height * 2))
+            lastMeasuredHeight = result
+            lastMeasuredVersion = contentVersion
+            return result
+        }
     }
 }
