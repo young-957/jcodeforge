@@ -64,7 +64,6 @@ struct ToolCard: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(6)
                             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
-                            .textSelection(.enabled)
                     }
                     if let completed, !completed.output.isEmpty {
                         Text(state.tr("Output"))
@@ -76,7 +75,6 @@ struct ToolCard: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(6)
                                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
-                                .textSelection(.enabled)
                         }
                         if completed.truncated {
                             Text(state.tr("Output") + "…")

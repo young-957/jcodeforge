@@ -58,8 +58,12 @@ struct ContentView: View {
                 ForEach(state.models) { model in
                     Text(model.displayName).tag(model.id)
                 }
-                if state.models.isEmpty {
-                    Text(state.selectedSessionVM?.selectedModel ?? state.tr("Model")).tag("")
+                if let selected = state.selectedSessionVM?.selectedModel,
+                   !selected.isEmpty,
+                   !state.models.contains(where: { $0.id == selected }) {
+                    Text(selected).tag(selected)
+                } else if state.models.isEmpty {
+                    Text(state.tr("Model")).tag("")
                 }
             }
             .help(state.tr("Model"))
@@ -126,7 +130,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     }
     var symbol: String {
         switch self {
-        case .changes: return "diff"
+        case .changes: return "doc.text.magnifyingglass"
         case .files: return "doc.text"
         case .console: return "terminal"
         case .activity: return "waveform"

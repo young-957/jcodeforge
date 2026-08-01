@@ -7,7 +7,7 @@ JCodeForge 是一个用 Java 从零实现的终端 coding-agent。项目目标�
 - 单一、可测试的 Agent 工具调用循环
 - 与模型厂商解耦的消息和模型接口
 - 自动模型目录、能力过滤、缓存与交互式模型切换
-- Anthropic 与 OpenAI-compatible 的文本、thinking 和工具调用流式响应
+- Anthropic、OpenAI-compatible 与 DeepSeek 的文本、thinking 和工具调用流式响应
 - thinking 摘要的可切换展示，以及 `auto/low/medium/high` 推理强度
 - CommonMark/GFM 回答解析与终端 ANSI 渲染，非交互输出自动回退为干净文本
 - 瞬时网络错误自动重试，以及不会重复追加输入的 `/retry`
@@ -138,6 +138,21 @@ export JFORGE_API_KEY="your-coding-plan-api-key"
 export JFORGE_MODEL="doubao-seed-2.1-turbo"
 ```
 
+DeepSeek 是一等 Provider，使用官方 OpenAI-compatible Chat Completions 入口。
+截至 2026-08，当前模型为 `deepseek-v4-flash` 和 `deepseek-v4-pro`；已弃用的
+`deepseek-chat`、`deepseek-reasoner` 不作为默认值：
+
+```bash
+export JFORGE_PROVIDER="deepseek"
+export DEEPSEEK_API_KEY="your-deepseek-api-key"
+export JFORGE_MODEL="deepseek-v4-flash"
+```
+
+默认 Base URL 为 `https://api.deepseek.com`。也可通过 `DEEPSEEK_BASE_URL` 或
+通用的 `JFORGE_BASE_URL` 覆盖。显式选择推理强度时，JCodeForge 会按 DeepSeek
+协议同时发送 `thinking.type=enabled` 与 `reasoning_effort`；`auto` 保留模型默认值。
+思考模式下的工具调用会把 `reasoning_content` 与工具调用一起保存并回传。
+
 交互命令：
 
 - `/help`：显示所有已注册命令
@@ -203,7 +218,8 @@ Conversation history was preserved.
 最终仍由网关在请求时校验。
 
 模型切换会保留当前对话历史，并在下一次模型请求时生效。它不会切换协议：
-Anthropic 与 OpenAI-compatible 之间的切换仍需重新启动并指定 `--provider`。
+Anthropic、OpenAI-compatible 与 DeepSeek 之间的切换仍需重新启动并指定
+`--provider`。
 当前会话内的选择不会改写 `.env`，重新启动后仍使用 `JFORGE_MODEL` 的默认值。
 但通过 `--continue` 或 `--resume` 恢复会话时，会继续使用该会话最后记录的模型；
 显式传入 `--model` 可以覆盖它。

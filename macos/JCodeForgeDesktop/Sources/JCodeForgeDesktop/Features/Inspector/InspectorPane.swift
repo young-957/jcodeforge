@@ -85,7 +85,11 @@ struct ChangesInspector: View {
                     UnifiedDiffView(text: diff.unifiedDiff)
                 }
             } else {
-                EmptyState(symbol: "diff", title: state.tr("No changes loaded"), message: state.tr("Refresh to see the working-tree diff."))
+                EmptyState(
+                    symbol: "doc.text.magnifyingglass",
+                    title: state.tr("No changes loaded"),
+                    message: state.tr("Refresh to see the working-tree diff.")
+                )
             }
         }
         .task(id: loadID) {

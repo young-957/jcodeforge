@@ -8,12 +8,18 @@ import java.util.Objects;
 public record OpenAiCompatibleConfig(
         String apiKey,
         URI baseUri,
-        Duration timeout
+        Duration timeout,
+        OpenAiCompatibleDialect dialect
 ) {
+    public OpenAiCompatibleConfig(String apiKey, URI baseUri, Duration timeout) {
+        this(apiKey, baseUri, timeout, OpenAiCompatibleDialect.GENERIC);
+    }
+
     public OpenAiCompatibleConfig {
         Objects.requireNonNull(apiKey, "apiKey");
         Objects.requireNonNull(baseUri, "baseUri");
         Objects.requireNonNull(timeout, "timeout");
+        Objects.requireNonNull(dialect, "dialect");
         if (apiKey.isBlank()) {
             throw new IllegalArgumentException("OpenAI-compatible API key must not be blank");
         }
@@ -45,7 +51,33 @@ public record OpenAiCompatibleConfig(
         return new OpenAiCompatibleConfig(
                 apiKey == null ? "" : apiKey,
                 URI.create(baseUrl),
-                Duration.ofMinutes(10)
+                Duration.ofMinutes(10),
+                OpenAiCompatibleDialect.GENERIC
+        );
+    }
+
+    public static OpenAiCompatibleConfig deepSeekFromEnvironment() {
+        return deepSeekFromEnvironment(System.getenv());
+    }
+
+    static OpenAiCompatibleConfig deepSeekFromEnvironment(
+            Map<String, String> environment
+    ) {
+        String apiKey = firstNonBlank(
+                environment.get("JFORGE_API_KEY"),
+                environment.get("JCODE_API_KEY"),
+                environment.get("DEEPSEEK_API_KEY")
+        );
+        String baseUrl = firstNonBlank(
+                environment.get("JFORGE_BASE_URL"),
+                environment.get("JCODE_BASE_URL"),
+                environment.get("DEEPSEEK_BASE_URL")
+        );
+        return new OpenAiCompatibleConfig(
+                apiKey == null ? "" : apiKey,
+                URI.create(baseUrl == null ? "https://api.deepseek.com" : baseUrl),
+                Duration.ofMinutes(10),
+                OpenAiCompatibleDialect.DEEPSEEK
         );
     }
 
@@ -92,6 +124,7 @@ public record OpenAiCompatibleConfig(
 
     @Override
     public String toString() {
-        return "OpenAiCompatibleConfig[baseUri=" + baseUri + ", apiKey=***]";
+        return "OpenAiCompatibleConfig[baseUri=" + baseUri
+                + ", dialect=" + dialect + ", apiKey=***]";
     }
 }

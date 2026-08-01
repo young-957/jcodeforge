@@ -43,7 +43,7 @@ import java.util.TreeMap;
 
 /**
  * Adapter for OpenAI-compatible Chat Completions endpoints, including the
- * Volcengine Ark Coding Plan /api/coding/v3 gateway.
+ * Volcengine Ark Coding Plan /api/coding/v3 gateway and DeepSeek API.
  */
 public final class OpenAiCompatibleModelClient implements ModelClient, ModelCatalog {
     private final OpenAiCompatibleConfig config;
@@ -206,6 +206,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
         root.put("max_tokens", request.maxTokens());
         if (request.reasoningEffort() != ReasoningEffort.AUTO) {
             root.put("reasoning_effort", request.reasoningEffort().apiValue());
+            if (config.dialect() == OpenAiCompatibleDialect.DEEPSEEK) {
+                root.putObject("thinking").put("type", "enabled");
+            }
         }
         ArrayNode messages = root.putArray("messages");
         messages.addObject()
@@ -298,6 +301,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
                 throw new ModelException("OpenAI-compatible response does not contain choices");
             }
             JsonNode choice = choices.get(0);
+            throwIfInsufficientResources(choice.path("finish_reason").asText(null));
             JsonNode message = choice.path("message");
             List<ContentBlock> blocks = new ArrayList<>();
             String thinking = reasoningText(message);
@@ -415,6 +419,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
         };
     }
 
+    private static void throwIfInsufficientResources(String finishReason) {
+        if ("insufficient_system_resource".equals(finishReason)) {
+            throw new ModelTransportException(
+                    "OpenAI-compatible API stopped because provider inference resources "
+                            + "were temporarily unavailable",
+                    true,
+                    Duration.ZERO
+            );
+        }
+    }
+
     private static String requiredText(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || !value.isTextual() || value.asText().isBlank()) {
@@ -491,6 +506,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient, ModelCata
 
             JsonNode finishReason = choice.get("finish_reason");
             if (finishReason != null && finishReason.isTextual()) {
+                throwIfInsufficientResources(finishReason.asText());
                 stopReason = mapFinishReason(finishReason.asText());
                 finishReasonSeen = true;
             }

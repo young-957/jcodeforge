@@ -27,6 +27,7 @@ struct Composer: View {
 
     var body: some View {
         let visibleSuggestions = suggestions
+        let mentionQuery = ComposerInputParser.trailingMentionQuery(in: vm.inputText)
         VStack(spacing: 0) {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -52,6 +53,12 @@ struct Composer: View {
                     .focused($focused)
                     .onKeyPress(.return, phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
+                        // 中文/日文输入法有未确认的候选词（marked text）时，
+                        // 回车是"确认当前候选词"按键，必须交给输入法处理，
+                        // 否则拼音会直接变成发送的内容。
+                        if Self.hasMarkedText {
+                            return .ignored
+                        }
                         if let first = suggestions.first {
                             applySuggestion(first)
                         } else {
@@ -157,8 +164,8 @@ struct Composer: View {
             guard !Task.isCancelled else { return }
             fileSearchIndex = index
         }
-        .task(id: SuggestionTaskID(text: vm.inputText, revision: workspaceIndexRevision)) {
-            guard let query = ComposerInputParser.trailingMentionQuery(in: vm.inputText) else {
+        .task(id: SuggestionTaskID(query: mentionQuery, revision: workspaceIndexRevision)) {
+            guard let query = mentionQuery else {
                 mentionSuggestions = []
                 return
             }
@@ -217,6 +224,17 @@ struct Composer: View {
         focused = true
     }
 
+    /// True while an IME (Chinese/Japanese pinyin, Kana, etc.) has uncommitted
+    /// marked text in the focused editor. The Return key during marked text
+    /// commits the composition; it must not trigger send.
+    private static var hasMarkedText: Bool {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else {
+            return false
+        }
+        let range = editor.markedRange()
+        return range.location != NSNotFound && range.length > 0
+    }
+
     private func chooseFiles() {
         guard let workspacePath else { return }
         let panel = NSOpenPanel()
@@ -267,7 +285,7 @@ struct Composer: View {
     }
 
     private struct SuggestionTaskID: Hashable {
-        let text: String
+        let query: String?
         let revision: UInt64
     }
 }

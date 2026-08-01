@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import JCodeForgeDesktop
 
@@ -63,5 +64,19 @@ import Testing
         #expect(!visibleText.contains("**"))
         #expect(!visibleText.contains("###"))
         #expect(!visibleText.contains("`"))
+    }
+
+    @Test func rendersStrongEmphasisAdjacentToChineseWithoutLeakingMarkersOrSpaces() {
+        let blocks = MarkdownView.parse("传统的 IO 是**面向流（Stream）**的，而 NIO 是__面向缓冲__的。")
+        guard case .paragraph(let value) = blocks.first?.block else {
+            Issue.record("Expected a paragraph")
+            return
+        }
+
+        #expect(String(value.characters) == "传统的 IO 是面向流（Stream）的，而 NIO 是面向缓冲的。")
+        let bridged = NSAttributedString(value)
+        let firstStrong = (bridged.string as NSString).range(of: "面向流")
+        #expect(firstStrong.location != NSNotFound)
+        #expect(bridged.attribute(.inlinePresentationIntent, at: firstStrong.location, effectiveRange: nil) != nil)
     }
 }

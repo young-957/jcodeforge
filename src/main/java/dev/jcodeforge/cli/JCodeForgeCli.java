@@ -69,7 +69,8 @@ public final class JCodeForgeCli implements Callable<Integer> {
 
     @Option(
             names = "--provider",
-            description = "Model protocol. Defaults to JFORGE_PROVIDER (or legacy JCODE_PROVIDER).",
+            description = "Model protocol: anthropic, openai, or deepseek. "
+                    + "Defaults to JFORGE_PROVIDER (or legacy JCODE_PROVIDER).",
             converter = ModelProviderConverter.class
     )
     private ModelProvider provider;
@@ -444,6 +445,9 @@ public final class JCodeForgeCli implements Callable<Integer> {
             case ANTHROPIC -> new AnthropicHttpModelClient(AnthropicConfig.fromEnvironment());
             case OPENAI_COMPATIBLE ->
                     new OpenAiCompatibleModelClient(OpenAiCompatibleConfig.fromEnvironment());
+            case DEEPSEEK -> new OpenAiCompatibleModelClient(
+                    OpenAiCompatibleConfig.deepSeekFromEnvironment()
+            );
         };
         return new RetryingModelClient(providerClient);
     }

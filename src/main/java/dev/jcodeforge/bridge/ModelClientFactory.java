@@ -7,6 +7,7 @@ import dev.jcodeforge.provider.anthropic.AnthropicAuthMode;
 import dev.jcodeforge.provider.anthropic.AnthropicConfig;
 import dev.jcodeforge.provider.anthropic.AnthropicHttpModelClient;
 import dev.jcodeforge.provider.openai.OpenAiCompatibleConfig;
+import dev.jcodeforge.provider.openai.OpenAiCompatibleDialect;
 import dev.jcodeforge.provider.openai.OpenAiCompatibleModelClient;
 
 import java.net.URI;
@@ -62,6 +63,17 @@ public interface ModelClientFactory {
                             config.apiKey(),
                             baseUri,
                             PROVIDER_TIMEOUT
+                    ));
+                }
+                case DEEPSEEK -> {
+                    URI baseUri = URI.create(config.baseUrl() != null
+                            ? config.baseUrl()
+                            : "https://api.deepseek.com");
+                    yield new OpenAiCompatibleModelClient(new OpenAiCompatibleConfig(
+                            config.apiKey(),
+                            baseUri,
+                            PROVIDER_TIMEOUT,
+                            OpenAiCompatibleDialect.DEEPSEEK
                     ));
                 }
             };

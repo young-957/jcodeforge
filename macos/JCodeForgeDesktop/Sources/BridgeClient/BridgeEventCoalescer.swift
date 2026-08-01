@@ -14,6 +14,10 @@ private let coalescerSignposter = OSSignposter(
 public enum BridgeEventCoalescer {
     public static func stream(
         _ source: AsyncStream<BridgeEnvelope>,
+        // 32 ms matches the ~30 fps render cap Claude Code uses for streaming
+        // text: fast enough to feel continuous, slow enough to leave the main
+        // thread room for input events. Each flush appends incrementally to the
+        // live TextKit storage, so the per-snapshot layout cost is bounded.
         interval: Duration = .milliseconds(32),
         maxCharacters: Int = 2_048
     ) -> AsyncStream<BridgeEnvelope> {

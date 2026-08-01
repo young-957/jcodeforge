@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer;
 import dev.jcodeforge.model.ChatMessage;
 import dev.jcodeforge.model.ModelRequest;
 import dev.jcodeforge.model.ModelStreamListener;
+import dev.jcodeforge.model.ModelTransportException;
 import dev.jcodeforge.model.ReasoningEffort;
 import dev.jcodeforge.model.StopReason;
 import dev.jcodeforge.model.TextBlock;
@@ -28,6 +29,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OpenAiCompatibleModelClientTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -107,6 +110,48 @@ class OpenAiCompatibleModelClientTest {
     }
 
     @Test
+    void serializesDeepSeekThinkingControlsForExplicitReasoningEffort() {
+        OpenAiCompatibleModelClient deepSeekClient = new OpenAiCompatibleModelClient(
+                new OpenAiCompatibleConfig(
+                        "deepseek-key",
+                        URI.create("https://api.deepseek.com"),
+                        Duration.ofSeconds(1),
+                        OpenAiCompatibleDialect.DEEPSEEK
+                )
+        );
+        ModelRequest request = new ModelRequest(
+                "deepseek-v4-flash",
+                1_000,
+                "system",
+                List.of(ChatMessage.userText("hello")),
+                List.of(),
+                ReasoningEffort.HIGH
+        );
+
+        var json = deepSeekClient.toRequestJson(request);
+
+        assertEquals("enabled", json.path("thinking").path("type").asText());
+        assertEquals("high", json.path("reasoning_effort").asText());
+        assertEquals(false, deepSeekClient.toRequestJson(simpleRequest()).has("thinking"));
+    }
+
+    @Test
+    void readsDeepSeekCredentialAndUsesOfficialBaseUrlByDefault() {
+        OpenAiCompatibleConfig config = OpenAiCompatibleConfig.deepSeekFromEnvironment(
+                Map.of("DEEPSEEK_API_KEY", "deepseek-key")
+        );
+
+        assertEquals("deepseek-key", config.apiKey());
+        assertEquals("https://api.deepseek.com", config.baseUri().toString());
+        assertEquals(OpenAiCompatibleDialect.DEEPSEEK, config.dialect());
+        assertEquals(
+                "https://api.deepseek.com/chat/completions",
+                config.chatCompletionsUri().toString()
+        );
+        assertEquals("https://api.deepseek.com/models", config.modelsUri().toString());
+    }
+
+    @Test
     void parsesOpenAiCompatibleReasoningContent() {
         String response = """
                 {
@@ -169,6 +214,26 @@ class OpenAiCompatibleModelClientTest {
         ToolCallBlock call = assertInstanceOf(ToolCallBlock.class, parsed.content().get(1));
         assertEquals("read_file", call.name());
         assertEquals("README.md", call.input().path("path").asText());
+    }
+
+    @Test
+    void classifiesDeepSeekResourceExhaustionAsRetryable() {
+        String response = """
+                {
+                  "choices": [{
+                    "message": {"role": "assistant", "content": ""},
+                    "finish_reason": "insufficient_system_resource"
+                  }],
+                  "usage": {}
+                }
+                """;
+
+        ModelTransportException failure = assertThrows(
+                ModelTransportException.class,
+                () -> client.parseResponse(response)
+        );
+
+        assertTrue(failure.retryable());
     }
 
     @Test

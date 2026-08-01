@@ -22,11 +22,13 @@ public final class StreamingTextDocument: @unchecked Sendable {
     public private(set) var tail: String
     public private(set) var isStreaming: Bool
     public private(set) var revision: UInt64 = 0
+    @ObservationIgnored public private(set) var sourceUTF8Count: Int
     @ObservationIgnored private var tailBytes: Int
 
     public init(text: String = "", streaming: Bool = true) {
         tail = text
         tailBytes = text.utf8.count
+        sourceUTF8Count = tailBytes
         isStreaming = streaming
         if streaming {
             promoteTailIfNeeded()
@@ -39,7 +41,9 @@ public final class StreamingTextDocument: @unchecked Sendable {
         guard !delta.isEmpty else { return }
         isStreaming = true
         tail.append(delta)
-        tailBytes += delta.utf8.count
+        let deltaBytes = delta.utf8.count
+        tailBytes += deltaBytes
+        sourceUTF8Count += deltaBytes
         revision &+= 1
         promoteTailIfNeeded()
     }

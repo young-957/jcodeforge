@@ -4,7 +4,7 @@ import Testing
 @Suite struct StreamingMarkdownDocumentTests {
     @Test func preservesExactTextAndStableSegmentIDs() {
         let document = StreamingMarkdownDocument()
-        document.append(String(repeating: "First **paragraph**. ", count: 64) + "\n\n")
+        document.append(String(repeating: "First **paragraph**. ", count: 256) + "\n\n")
         let stableID = document.segments.first?.id
         #expect(stableID != nil)
         document.append("Second paragraph")
@@ -27,6 +27,7 @@ import Testing
         #expect(document.segments.map(\.source).joined() == "Before.\n\n")
         #expect(document.tailHasOpenFence)
         #expect(document.tailFenceLanguage == "swift")
+        #expect(document.liveTailContentUTF8Offset == "```swift\n".utf8.count)
         #expect(document.liveTailText == "let value = 1\n")
 
         document.append("```\n")
@@ -61,5 +62,29 @@ import Testing
         #expect(document.tailFenceLanguage == "swift")
         #expect(document.rawText.hasSuffix("let value = 1234567890\n"))
         #expect(document.segments.count == 1)
+    }
+
+    @Test func recoversStrongEmphasisAdjacentToChineseWithoutSyntheticWhitespace() {
+        let value = MarkdownPresentationSanitizer.attributedInline(
+            "是**面向流**的，是__非阻塞__的"
+        )
+        #expect(String(value.characters) == "是面向流的，是非阻塞的")
+    }
+
+    @Test func livePresentationDoesNotExposeBlockOrInlineMarkers() {
+        let visible = MarkdownPresentationSanitizer.visiblePlainText("""
+        ### 标题
+        - **重点**
+        > 引用
+        | A | B |
+        | --- | --- |
+        """)
+        #expect(visible.contains("标题"))
+        #expect(visible.contains("• 重点"))
+        #expect(visible.contains("引用"))
+        #expect(visible.contains("A   B"))
+        #expect(!visible.contains("###"))
+        #expect(!visible.contains("**"))
+        #expect(!visible.contains("---"))
     }
 }

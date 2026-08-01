@@ -160,6 +160,7 @@ private struct AddProviderForm: View {
             Picker(state.tr("Protocol"), selection: $provider) {
                 Text(state.tr("Anthropic-compatible")).tag("anthropic")
                 Text(state.tr("OpenAI-compatible")).tag("openai")
+                Text(state.tr("DeepSeek API")).tag("deepseek")
             }
             TextField(state.tr("Base URL"), text: $baseUrl)
             if provider == "anthropic" {
@@ -173,8 +174,9 @@ private struct AddProviderForm: View {
             HStack {
                 Button(state.tr("Add")) { queueAdd() }
                     .disabled(name.isEmpty || apiKey.isEmpty || model.isEmpty || addRequest != nil)
-                Button(state.tr("Volcengine Ark preset")) { presetArk() }
-                Button(state.tr("Anthropic preset")) { presetAnthropic() }
+                Button(state.tr("Volcengine Ark preset")) { apply(.volcengineArk) }
+                Button(state.tr("Anthropic preset")) { apply(.anthropic) }
+                Button(state.tr("DeepSeek preset")) { apply(.deepSeek) }
             }
         }
         .task(id: addRequest?.id) {
@@ -186,13 +188,12 @@ private struct AddProviderForm: View {
             if addRequest?.id == request.id { addRequest = nil }
         }
     }
-    private func presetArk() {
-        name = "Volcengine Ark Coding"; provider = "anthropic"
-        baseUrl = "https://ark.cn-beijing.volces.com/api/coding"; authMode = "bearer"; model = "doubao-seed-2.1-turbo"
-    }
-    private func presetAnthropic() {
-        name = "Anthropic"; provider = "anthropic"
-        baseUrl = "https://api.anthropic.com"; authMode = "api_key"; model = "claude-sonnet-5"
+    private func apply(_ preset: ProviderPreset) {
+        name = preset.name
+        provider = preset.provider
+        baseUrl = preset.baseURL
+        authMode = preset.authMode
+        model = preset.model
     }
     private func queueAdd() {
         let account = "provider-\(UUID().uuidString)"

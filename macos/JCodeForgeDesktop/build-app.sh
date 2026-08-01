@@ -10,10 +10,21 @@ JAR_PATH="$REPO_ROOT/target/$JAR_NAME"
 
 cd "$DIR"
 
-echo "[build-app] Building Swift release…"
-swift build -c release
+BUILD_CONFIGURATION="${JCODEFORGE_BUILD_CONFIGURATION:-release}"
+if [[ "$BUILD_CONFIGURATION" != "release" && "$BUILD_CONFIGURATION" != "debug" ]]; then
+  echo "Unsupported JCODEFORGE_BUILD_CONFIGURATION: $BUILD_CONFIGURATION" >&2
+  exit 2
+fi
+echo "[build-app] Building Swift ${BUILD_CONFIGURATION}…"
+# The repository may be backed by a macOS File Provider. SwiftPM writes its
+# build database and YAML plan in place, and provider conflict copies can make
+# those files transiently unreadable or appear modified during linking. Keep
+# generated compiler state in a local scratch directory outside the workspace.
+SWIFT_SCRATCH_PATH="${JCODEFORGE_SWIFT_SCRATCH_PATH:-${TMPDIR:-/tmp}/JCodeForgeDesktopSwiftBuild}"
+mkdir -p "$SWIFT_SCRATCH_PATH"
+swift build -c "$BUILD_CONFIGURATION" --scratch-path "$SWIFT_SCRATCH_PATH"
 
-BIN="$DIR/.build/release/JCodeForgeDesktop"
+BIN="$SWIFT_SCRATCH_PATH/$BUILD_CONFIGURATION/JCodeForgeDesktop"
 if [[ ! -f "$BIN" ]]; then
   echo "Built binary not found at $BIN" >&2
   exit 1

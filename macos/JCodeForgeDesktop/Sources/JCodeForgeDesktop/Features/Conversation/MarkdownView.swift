@@ -28,7 +28,6 @@ struct MarkdownView: View {
     }
 
     private var bodyFont: Font { .system(size: fontSize) }
-    private var codeFont: Font { .system(size: fontSize - 1, design: .monospaced) }
     private var lineSpacing: CGFloat { fontSize * 0.34 }
 
     var body: some View {
@@ -40,17 +39,17 @@ struct MarkdownView: View {
                     }
                 }
             } else {
-                // Never expose Markdown source while the background block parser
-                // is warming up. This cheap presentation-only fallback removes
-                // block markers and uses Foundation for inline emphasis.
-                Text(Self.fallbackAttributed(text))
-                    .font(bodyFont)
-                    .lineSpacing(lineSpacing)
+                // Do not parse Markdown in `body`. A compact native progress
+                // placeholder avoids exposing raw source while the actor-backed
+                // cache parses this immutable segment away from MainActor.
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(minHeight: fontSize + lineSpacing)
+                    .accessibilityLabel("Rendering response")
             }
         }
         .frame(maxWidth: 760, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
         .task(id: ParseRequest(sourceID: sourceID, version: sourceVersion)) {
             let parsed = await MarkdownParseCache.shared.blocks(
                 for: sourceID,
@@ -176,7 +175,7 @@ struct MarkdownView: View {
                 .fontWeight(.semibold)
                 .padding(.top, level <= 2 ? 4 : 2)
         case .code(let language, let content):
-            CodeBlock(language: language, content: content, font: codeFont)
+            CodeBlock(language: language, content: content, fontSize: fontSize)
         case .list(let ordered, let items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
@@ -232,38 +231,7 @@ struct MarkdownView: View {
     }
 
     nonisolated private static func inline(_ string: String) -> AttributedString {
-        let source = MarkdownPresentationSanitizer.tolerantInlineSource(string)
-        return (try? AttributedString(markdown: source)) ?? AttributedString(source)
-    }
-
-    nonisolated private static func fallbackAttributed(_ source: String) -> AttributedString {
-        var insideFence = false
-        let visibleLines = source
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" })
-            .compactMap { rawLine -> String? in
-                let line = String(rawLine)
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                    insideFence.toggle()
-                    return nil
-                }
-                if insideFence { return line }
-                if let level = headingLevel(line) {
-                    return String(line.dropFirst(level)).trimmingCharacters(in: .whitespaces)
-                }
-                if isListItem(line) {
-                    return "• " + strippedListMarker(line)
-                }
-                if trimmed.hasPrefix(">") {
-                    return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
-                }
-                if !trimmed.isEmpty && trimmed.allSatisfy({ $0 == "-" }) {
-                    return nil
-                }
-                return line
-            }
-        return inline(visibleLines.joined(separator: "\n"))
+        MarkdownPresentationSanitizer.attributedInline(string)
     }
 
     private func headingFont(_ level: Int) -> Font {
@@ -404,7 +372,7 @@ private struct CodeBlock: View {
     @Environment(AppState.self) private var state
     let language: String?
     let content: String
-    let font: Font
+    let fontSize: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -424,14 +392,14 @@ private struct CodeBlock: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(content)
-                    .font(font)
-                    .textSelection(.enabled)
-                    .padding(10)
-            }
+            NativeCodeBlockTextView(source: content, fontSize: fontSize)
+                .frame(height: NativeCodeBlockTextView(
+                    source: content,
+                    fontSize: fontSize
+                ).preferredHeight)
         }
         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator.opacity(0.6)))
     }
+
 }

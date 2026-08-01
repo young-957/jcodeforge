@@ -112,7 +112,7 @@ struct BridgeSmokeCheck {
 
         // Stable Markdown region + exact final source.
         let markdown = StreamingMarkdownDocument()
-        markdown.append(String(repeating: "Stable **paragraph**. ", count: 64) + "\n\n")
+        markdown.append(String(repeating: "Stable **paragraph**. ", count: 256) + "\n\n")
         let stableID = markdown.segments.first?.id
         markdown.append("```swift\nlet value = 1\n")
         check("markdown.stableId", markdown.segments.first?.id == stableID)
@@ -121,17 +121,34 @@ struct BridgeSmokeCheck {
         markdown.finalize()
         check("markdown.exactSource", markdown.segments.map(\.source).joined() == markdown.rawText)
 
-        let recoveredInline = MarkdownPresentationSanitizer.tolerantInlineSource(
+        let renderedInline = MarkdownPresentationSanitizer.attributedInline(
             "**为什么这么设计？ ** 核心方法是 `runPending"
         )
-        let renderedInline = (try? AttributedString(markdown: recoveredInline))
-            ?? AttributedString(recoveredInline)
         let visibleInline = String(renderedInline.characters)
         check("markdown.streamingBold", visibleInline.contains("为什么这么设计？"))
         check("markdown.streamingCode", visibleInline.contains("核心方法是 runPending"))
         check(
             "markdown.noRawMarkers",
             !visibleInline.contains("**") && !visibleInline.contains("`")
+        )
+        let cjkInline = MarkdownPresentationSanitizer.attributedInline(
+            "传统 IO 是**面向流**的，NIO 是__面向缓冲__的"
+        )
+        check(
+            "markdown.cjkStrong",
+            String(cjkInline.characters) == "传统 IO 是面向流的，NIO 是面向缓冲的"
+        )
+        let liveVisible = MarkdownPresentationSanitizer.visiblePlainText(
+            "### 标题\n- **重点**\n> 引用\n| A | B |\n| --- | --- |"
+        )
+        check(
+            "markdown.liveNoMarkers",
+            liveVisible.contains("标题")
+                && liveVisible.contains("• 重点")
+                && liveVisible.contains("A   B")
+                && !liveVisible.contains("###")
+                && !liveVisible.contains("**")
+                && !liveVisible.contains("---")
         )
 
         let longSource = (0..<500).map {

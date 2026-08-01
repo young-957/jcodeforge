@@ -48,7 +48,7 @@ struct Project: Identifiable, Codable, Hashable, Sendable {
 struct ProviderConfig: Identifiable, Codable, Hashable, Sendable {
     var id: String
     var name: String
-    var provider: String       // "anthropic" | "openai"
+    var provider: String       // "anthropic" | "openai" | "deepseek"
     var baseUrl: String
     var authMode: String       // anthropic: "bearer" | "api_key"
     var apiVersion: String
@@ -73,6 +73,52 @@ struct ProviderConfig: Identifiable, Codable, Hashable, Sendable {
         self.apiVersion = apiVersion
         self.model = model
         self.keychainAccount = keychainAccount
+    }
+}
+
+/// First-party provider defaults offered by the settings UI. Presets contain
+/// no credentials and remain editable before they are persisted.
+enum ProviderPreset: Sendable {
+    case volcengineArk
+    case anthropic
+    case deepSeek
+
+    var name: String {
+        switch self {
+        case .volcengineArk: "Volcengine Ark Coding"
+        case .anthropic: "Anthropic"
+        case .deepSeek: "DeepSeek"
+        }
+    }
+
+    var provider: String {
+        switch self {
+        case .volcengineArk, .anthropic: "anthropic"
+        case .deepSeek: "deepseek"
+        }
+    }
+
+    var baseURL: String {
+        switch self {
+        case .volcengineArk: "https://ark.cn-beijing.volces.com/api/coding"
+        case .anthropic: "https://api.anthropic.com"
+        case .deepSeek: "https://api.deepseek.com"
+        }
+    }
+
+    var authMode: String {
+        switch self {
+        case .volcengineArk: "bearer"
+        case .anthropic, .deepSeek: "api_key"
+        }
+    }
+
+    var model: String {
+        switch self {
+        case .volcengineArk: "doubao-seed-2.1-turbo"
+        case .anthropic: "claude-sonnet-5"
+        case .deepSeek: "deepseek-v4-flash"
+        }
     }
 }
 

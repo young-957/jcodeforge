@@ -36,6 +36,25 @@ final class ConversationItem: Identifiable, @unchecked Sendable {
     static func thinking(_ text: String, streaming: Bool, id: UUID = UUID()) -> ConversationItem {
         make(.thinking(StreamingTextDocument(text: text, streaming: streaming)), id: id)
     }
+
+    /// Constant-time approximation used to cap the live SwiftUI timeline by
+    /// content as well as row count. A single 100K response should not make the
+    /// view eagerly materialize another megabyte of historical rich text.
+    var presentationUTF8Count: Int {
+        switch kind {
+        case .user(let text), .systemNotice(let text), .errorNotice(let text):
+            text.utf8.count
+        case .assistant(let document):
+            document.sourceUTF8Count
+        case .thinking(let document):
+            // Thinking is collapsed by default; retain a small layout estimate.
+            min(document.sourceUTF8Count, 1_024)
+        case .tool(let state):
+            state.started.description.utf8.count
+        case .permission(let payload, _):
+            payload.description.utf8.count
+        }
+    }
 }
 
 /// A single tool call that transitions from running to completed. The started

@@ -17,15 +17,21 @@ public struct MarkdownSegment: Identifiable, Equatable, Sendable {
 /// The canonical `rawText` always equals the exact concatenation of received deltas.
 @Observable
 public final class StreamingMarkdownDocument: @unchecked Sendable {
-    /// Small stable chunks keep the number of SwiftUI/Markdown subtrees bounded.
-    /// Short prose remains a cheap plain-text tail until it reaches this size or
-    /// crosses a code-fence boundary.
-    private static let minimumStableBytes = 1_024
+    /// A few-kilobyte stable chunk keeps both sides of the trade-off bounded:
+    /// the live TextKit tail stays cheap while a 100K response does not create
+    /// a hundred independent SwiftUI Markdown subtrees. Code-fence boundaries
+    /// are still promoted immediately so copy/rendering semantics stay intact.
+    private static let minimumStableBytes = 4 * 1_024
 
     public private(set) var segments: [MarkdownSegment]
     public private(set) var tail: String
     public private(set) var isStreaming: Bool
     public private(set) var revision: UInt64
+    @ObservationIgnored public private(set) var sourceUTF8Count: Int
+    /// The last already-coalesced provider delta. Native incremental renderers
+    /// consume this on consecutive revisions instead of walking the full tail
+    /// to rediscover a suffix.
+    @ObservationIgnored public private(set) var latestDelta: String
     @ObservationIgnored private var scanner: TailScanner
 
     /// Canonical source is derived only when a caller explicitly asks for it.
@@ -42,6 +48,8 @@ public final class StreamingMarkdownDocument: @unchecked Sendable {
         tail = text
         isStreaming = streaming
         revision = 0
+        sourceUTF8Count = text.utf8.count
+        latestDelta = text
         scanner = TailScanner()
         if streaming {
             scanner.append(text)
@@ -55,6 +63,8 @@ public final class StreamingMarkdownDocument: @unchecked Sendable {
         guard !delta.isEmpty else { return }
         if !isStreaming { isStreaming = true }
         tail.append(delta)
+        sourceUTF8Count += delta.utf8.count
+        latestDelta = delta
         scanner.append(delta)
         revision &+= 1
         promoteStablePrefix()
@@ -64,6 +74,7 @@ public final class StreamingMarkdownDocument: @unchecked Sendable {
         guard isStreaming || !tail.isEmpty else { return }
         commitTail()
         isStreaming = false
+        latestDelta = ""
         revision &+= 1
     }
 
@@ -77,12 +88,23 @@ public final class StreamingMarkdownDocument: @unchecked Sendable {
         scanner.openFence?.language
     }
 
+    /// UTF-8 offset where the visible contents of a pure live code fence begin.
+    /// Exposing the offset lets the TextKit renderer append just the new suffix
+    /// without allocating a full copy of a potentially very large open fence.
+    public var liveTailContentUTF8Offset: Int {
+        guard let fence = scanner.openFence,
+              fence.startsAtBeginning,
+              let offset = fence.contentStartOffset else {
+            return 0
+        }
+        return offset
+    }
+
     /// Lightweight text for the live tail. If it is a pure open code block, hide
     /// the fence marker while streaming; the canonical raw source is unchanged.
     public var liveTailText: String {
-        guard let fence = scanner.openFence,
-              fence.startsAtBeginning,
-              let contentStartOffset = fence.contentStartOffset,
+        let contentStartOffset = liveTailContentUTF8Offset
+        guard contentStartOffset > 0,
               let contentStart = tail.index(atUTF8Offset: contentStartOffset) else {
             return tail
         }

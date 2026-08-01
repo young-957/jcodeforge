@@ -3,6 +3,34 @@ import os.signpost
 import BridgeClient
 import ConversationCore
 
+private let timelineInitialRenderLimit = 20
+private let timelineRenderPageSize = 4
+private let timelineAutoScrollInterval: TimeInterval = 0.10
+private let timelineInitialRenderedByteBudget = 160 * 1_024
+private let timelineMinimumVisibleRows = 4
+
+private enum TimelineWindow {
+    static func items(in items: [ConversationItem], renderLimit: Int) -> [ConversationItem] {
+        let rowLimit = max(1, renderLimit)
+        let additionalRows = max(0, rowLimit - timelineInitialRenderLimit)
+        let byteBudget = timelineInitialRenderedByteBudget + additionalRows * 8 * 1_024
+        var result: [ConversationItem] = []
+        result.reserveCapacity(rowLimit)
+        var renderedBytes = 0
+
+        for item in items.reversed() where result.count < rowLimit {
+            let nextBytes = item.presentationUTF8Count
+            if result.count >= timelineMinimumVisibleRows,
+               renderedBytes + nextBytes > byteBudget {
+                break
+            }
+            result.append(item)
+            renderedBytes += nextBytes
+        }
+        return Array(result.reversed())
+    }
+}
+
 /// Center column: the conversation timeline plus the composer. Streams are
 /// appended incrementally; the latest item is kept in view (design §5.3, §6.1).
 struct ConversationPane: View {
@@ -45,15 +73,32 @@ private struct ConversationTimeline: View {
 private struct TimelineRows: View {
     @Environment(AppState.self) private var state
     @Bindable var vm: SessionViewModel
+    let renderLimit: Int
     let loadEarlier: () -> Void
     static let bottomID = "conversation-bottom"
 
+    private var displayedItems: [ConversationItem] {
+        TimelineWindow.items(in: vm.items, renderLimit: renderLimit)
+    }
+
+    private var hiddenHistoryCount: Int {
+        max(0, vm.items.count - displayedItems.count) + vm.earlierHistoryCount
+    }
+
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            if vm.hasEarlierHistory {
+        // Keep the live SwiftUI tree to a small, explicitly paged window. A
+        // LazyVStack is not safe for this workload: on macOS its lazy layout
+        // engine can retain and copy an ever-growing height cache while the
+        // last Markdown row changes and
+        // ScrollViewReader keeps it anchored to the bottom. In a long stream
+        // that feedback path grows to millions of LazyLayoutComputer nodes and
+        // eventually beachballs the process. A bounded VStack has predictable
+        // eager layout and avoids that private SwiftUI cache entirely.
+        VStack(alignment: .leading, spacing: 14) {
+            if hiddenHistoryCount > 0 {
                 Button(action: loadEarlier) {
                     Label(
-                        "\(state.tr("Load earlier")) (\(vm.earlierHistoryCount))",
+                        "\(state.tr("Load earlier")) (\(hiddenHistoryCount))",
                         systemImage: "clock.arrow.circlepath"
                     )
                     .font(.caption)
@@ -65,13 +110,26 @@ private struct TimelineRows: View {
                 EmptyConversation()
                     .padding(.top, 40)
             }
-            ForEach(vm.items) { item in
+            ForEach(displayedItems) { item in
                 ConversationItemView(item: item, vm: vm)
                     .id(item.id)
             }
             Color.clear.frame(height: 1).id(Self.bottomID)
         }
         .padding(16)
+    }
+}
+
+private struct ConversationSelectionPolicy: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content.textSelection(.disabled)
+        }
     }
 }
 
@@ -84,14 +142,15 @@ private struct ModernConversationTimeline: View {
     @State private var isUserScrolling = false
     @State private var unreadSnapshots = 0
     @State private var pendingHistoryAnchor: UUID?
+    @State private var renderLimit = timelineInitialRenderLimit
+    @State private var lastAutoScrollAt: TimeInterval = 0
 
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
-                    TimelineRows(vm: vm) {
-                        followOutput = false
-                        pendingHistoryAnchor = vm.loadEarlierHistory()
+                    TimelineRows(vm: vm, renderLimit: renderLimit) {
+                        revealEarlierHistory()
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -103,14 +162,6 @@ private struct ModernConversationTimeline: View {
                         unreadSnapshots = 0
                     } else if isUserScrolling {
                         followOutput = false
-                    } else if followOutput {
-                        // Markdown/code blocks can finish layout after the item
-                        // ID changes. Re-anchor once more while follow mode is
-                        // still active instead of leaving a newly opened long
-                        // transcript halfway down the page.
-                        DispatchQueue.main.async {
-                            scrollToBottom(proxy, animated: false)
-                        }
                     }
                 }
                 .onScrollPhaseChange { _, phase in
@@ -120,6 +171,11 @@ private struct ModernConversationTimeline: View {
                 }
                 .onChange(of: vm.streamRevision) { _, _ in
                     if followOutput {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        guard now - lastAutoScrollAt >= timelineAutoScrollInterval else {
+                            return
+                        }
+                        lastAutoScrollAt = now
                         StreamingMetrics.signposter.emitEvent("streaming.autoScroll")
                         scrollToBottom(proxy, animated: false)
                     } else {
@@ -129,6 +185,7 @@ private struct ModernConversationTimeline: View {
                 .onChange(of: vm.items.last?.id) { _, _ in
                     guard let last = vm.items.last else { return }
                     if case .user = last.kind {
+                        renderLimit = timelineInitialRenderLimit
                         followOutput = true
                         unreadSnapshots = 0
                     }
@@ -138,6 +195,14 @@ private struct ModernConversationTimeline: View {
                     guard let anchor = pendingHistoryAnchor else { return }
                     proxy.scrollTo(anchor, anchor: .top)
                     pendingHistoryAnchor = nil
+                }
+                .onChange(of: renderLimit) { _, _ in
+                    restorePendingHistoryAnchor(proxy)
+                }
+                .onChange(of: vm.isRunning) { _, isRunning in
+                    guard !isRunning, followOutput else { return }
+                    lastAutoScrollAt = ProcessInfo.processInfo.systemUptime
+                    scrollToBottom(proxy, animated: false)
                 }
 
                 if !followOutput || !isNearBottom {
@@ -160,6 +225,27 @@ private struct ModernConversationTimeline: View {
                 }
             }
         }
+    }
+
+    private func revealEarlierHistory() {
+        followOutput = false
+        pendingHistoryAnchor = TimelineWindow.items(
+            in: vm.items,
+            renderLimit: renderLimit
+        ).first?.id
+
+        if vm.items.count > renderLimit {
+            renderLimit = min(vm.items.count, renderLimit + timelineRenderPageSize)
+        } else {
+            _ = vm.loadEarlierHistory()
+            renderLimit += timelineRenderPageSize
+        }
+    }
+
+    private func restorePendingHistoryAnchor(_ proxy: ScrollViewProxy) {
+        guard let anchor = pendingHistoryAnchor else { return }
+        proxy.scrollTo(anchor, anchor: .top)
+        pendingHistoryAnchor = nil
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
@@ -185,14 +271,15 @@ private struct LegacyConversationTimeline: View {
     @State private var followOutput = true
     @State private var unreadSnapshots = 0
     @State private var pendingHistoryAnchor: UUID?
+    @State private var renderLimit = timelineInitialRenderLimit
+    @State private var lastAutoScrollAt: TimeInterval = 0
 
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
-                    TimelineRows(vm: vm) {
-                        followOutput = false
-                        pendingHistoryAnchor = vm.loadEarlierHistory()
+                    TimelineRows(vm: vm, renderLimit: renderLimit) {
+                        revealEarlierHistory()
                     }
                 }
                 .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { _ in
@@ -200,6 +287,11 @@ private struct LegacyConversationTimeline: View {
                 })
                 .onChange(of: vm.streamRevision) { _, _ in
                     if followOutput {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        guard now - lastAutoScrollAt >= timelineAutoScrollInterval else {
+                            return
+                        }
+                        lastAutoScrollAt = now
                         StreamingMetrics.signposter.emitEvent("streaming.autoScroll")
                         proxy.scrollTo(TimelineRows.bottomID, anchor: .bottom)
                     } else {
@@ -209,6 +301,7 @@ private struct LegacyConversationTimeline: View {
                 .onChange(of: vm.items.last?.id) { _, last in
                     guard let last else { return }
                     if case .user = vm.items.last?.kind {
+                        renderLimit = timelineInitialRenderLimit
                         followOutput = true
                         unreadSnapshots = 0
                     }
@@ -218,6 +311,14 @@ private struct LegacyConversationTimeline: View {
                     guard let anchor = pendingHistoryAnchor else { return }
                     proxy.scrollTo(anchor, anchor: .top)
                     pendingHistoryAnchor = nil
+                }
+                .onChange(of: renderLimit) { _, _ in
+                    restorePendingHistoryAnchor(proxy)
+                }
+                .onChange(of: vm.isRunning) { _, isRunning in
+                    guard !isRunning, followOutput else { return }
+                    lastAutoScrollAt = ProcessInfo.processInfo.systemUptime
+                    proxy.scrollTo(TimelineRows.bottomID, anchor: .bottom)
                 }
 
                 if !followOutput {
@@ -237,6 +338,27 @@ private struct LegacyConversationTimeline: View {
                 }
             }
         }
+    }
+
+    private func revealEarlierHistory() {
+        followOutput = false
+        pendingHistoryAnchor = TimelineWindow.items(
+            in: vm.items,
+            renderLimit: renderLimit
+        ).first?.id
+
+        if vm.items.count > renderLimit {
+            renderLimit = min(vm.items.count, renderLimit + timelineRenderPageSize)
+        } else {
+            _ = vm.loadEarlierHistory()
+            renderLimit += timelineRenderPageSize
+        }
+    }
+
+    private func restorePendingHistoryAnchor(_ proxy: ScrollViewProxy) {
+        guard let anchor = pendingHistoryAnchor else { return }
+        proxy.scrollTo(anchor, anchor: .top)
+        pendingHistoryAnchor = nil
     }
 }
 
@@ -290,6 +412,7 @@ struct ConversationItemView: View {
                     .padding(10)
                     .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                     .frame(maxWidth: 460, alignment: .trailing)
+                    .textSelection(.enabled)
             }
             .accessibilityLabel(state.tr("You") + ": \(text)")
         case .assistant(let document):
@@ -327,6 +450,10 @@ private struct AssistantMessageView: View {
             // (whose init would otherwise re-parse their source every ~32ms).
             StableMarkdownSegments(segments: document.segments, fontSize: fontSize)
                 .equatable()
+                // Scope SwiftUI's AppKit selection overlay to one immutable
+                // response. Applying it to the entire timeline makes an input
+                // edit invalidate selection geometry for every historical row.
+                .modifier(ConversationSelectionPolicy(enabled: !document.isStreaming))
             if !document.tail.isEmpty {
                 LiveMarkdownTail(document: document, fontSize: fontSize)
                     // A promoted prefix moves from the live renderer into the
@@ -364,7 +491,6 @@ private struct StableMarkdownSegments: View, Equatable, Sendable {
 private struct LiveMarkdownTail: View {
     let document: StreamingMarkdownDocument
     let fontSize: CGFloat
-    @State private var sourceID = UUID()
 
     var body: some View {
         Group {
@@ -375,25 +501,34 @@ private struct LiveMarkdownTail: View {
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
-                    Text(document.liveTailText)
-                        .font(.system(size: fontSize - 1, design: .monospaced))
-                        .lineSpacing(fontSize * 0.34)
-                        .frame(maxWidth: 760, alignment: .leading)
-                        .textSelection(.enabled)
+                    NativeStreamingTextView(
+                        source: document.tail,
+                        sourceRevision: document.revision,
+                        latestDelta: document.latestDelta,
+                        visibleContentStartUTF8Offset: document.liveTailContentUTF8Offset,
+                        fontSize: fontSize,
+                        style: .code
+                    )
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(10)
                 .background {
                     RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.08))
                 }
             } else {
-                // Only this bounded mutable tail is reparsed during streaming;
-                // completed segments above retain stable views and cached ASTs.
-                MarkdownView(
-                    sourceID: sourceID,
-                    sourceVersion: document.revision,
-                    text: document.liveTailText,
-                    fontSize: fontSize
+                // Keep the continuously-mutated region in one TextKit storage.
+                // The source is presentation-sanitized so incomplete or
+                // CJK-adjacent Markdown delimiters never leak into the UI.
+                NativeStreamingTextView(
+                    source: document.tail,
+                    sourceRevision: document.revision,
+                    latestDelta: document.latestDelta,
+                    fontSize: fontSize,
+                    style: .prose
                 )
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityLabel("JCodeForge response in progress")
@@ -415,7 +550,6 @@ struct ErrorNoticeView: View {
                 Text(text)
                     .font(.callout)
                     .foregroundStyle(.red)
-                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     NSPasteboard.general.clearContents()
@@ -471,7 +605,7 @@ private struct ThinkingDisclosure: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+                .modifier(ConversationSelectionPolicy(enabled: !document.isStreaming))
             }
         }
         .padding(8)
